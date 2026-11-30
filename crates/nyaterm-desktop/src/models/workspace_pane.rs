@@ -102,11 +102,20 @@ mod tests {
 
     #[test]
     fn nested_splits_only_leave_corners_on_the_workspace_outline() {
-        // Right half of a vertical split, then split horizontally: the leaf on the
-        // bottom right is the only one touching the workspace's bottom-right corner.
+        // Right half of a vertical split, then split horizontally: only the
+        // bottom-right leaf sits on the workspace's bottom-right corner. The
+        // top-right leaf still owns the top-right corner, so it keeps both of
+        // its outline edges (top and right) and drops only the shared bottom.
         let (_, right) = WorkspaceCorners::ALL.split_vertical();
         let (right_top, right_bottom) = right.split_horizontal();
-        assert_eq!(right_top, WorkspaceCorners::NONE);
+        assert_eq!(
+            right_top,
+            WorkspaceCorners {
+                top: true,
+                right: true,
+                ..WorkspaceCorners::NONE
+            }
+        );
         assert_eq!(
             right_bottom,
             WorkspaceCorners {

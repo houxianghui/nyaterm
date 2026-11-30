@@ -1673,6 +1673,15 @@ mod tests {
     fn shared_close_action_click_does_not_close_the_host(cx: &mut TestAppContext) {
         let _cleanup = crate::test_support::TestAppCleanup::new(cx);
         let (cx, activations) = tab_close_fixture(cx);
+        // The kit button resolves its variant colors from the component theme.
+        cx.update(|_, cx| {
+            nyaterm_ui::apply_component_theme(
+                crate::theme::theme_palette("github-light"),
+                gpui::font("Arial"),
+                px(12.),
+                cx,
+            );
+        });
         draw_fixture(cx);
         let bounds = cx
             .debug_bounds("test-session-tab-close")
@@ -1786,13 +1795,14 @@ mod tests {
     fn tab_titles_truncate_by_display_width_not_bytes() {
         // 28 ASCII columns fit untouched.
         assert_eq!(
-            truncate_tab_title("D:\\Program Files\\NyaTerm"),
-            "D:\\Program Files\\NyaTerm"
+            truncate_tab_title(r"D:\Program Files\NyaTerm"),
+            r"D:\Program Files\NyaTerm"
         );
-        // ASCII past the budget keeps 25 columns plus an ASCII ellipsis.
+        // ASCII past the budget keeps 25 columns plus an ASCII ellipsis; the
+        // 25th column is the space before "Files", so it stays.
         assert_eq!(
-            truncate_tab_title("D:\\Program Files\\Program Files\\PowerShell"),
-            "D:\\Program Files\\Program..."
+            truncate_tab_title(r"D:\Program Files\Program Files\PowerShell"),
+            r"D:\Program Files\Program ..."
         );
         // CJK is two columns per glyph, so 14 fit rather than 28 bytes' worth.
         let cjk: String = "一二三四五六七八九十甲乙丙丁戊己".to_string();
@@ -1803,7 +1813,7 @@ mod tests {
             nyaterm_core::truncate_preview(&cjk, 28),
             "byte truncation would keep only 9 CJK glyphs"
         );
-        assert_eq!(truncate_tab_title("  trimmed  "), "trimmed");
+        assert_eq!(truncate_tab_title(r"  trimmed  "), "trimmed");
     }
 
     #[test]
