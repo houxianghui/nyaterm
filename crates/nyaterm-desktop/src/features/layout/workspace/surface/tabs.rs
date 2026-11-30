@@ -1672,9 +1672,9 @@ mod tests {
     #[gpui::test]
     fn shared_close_action_click_does_not_close_the_host(cx: &mut TestAppContext) {
         let _cleanup = crate::test_support::TestAppCleanup::new(cx);
-        let (cx, activations) = tab_close_fixture(cx);
-        // The kit button resolves its variant colors from the component theme.
-        cx.update(|_, cx| {
+        // The kit button resolves its variant colors from the component theme,
+        // so it must exist before the fixture window renders.
+        cx.update(|cx| {
             nyaterm_ui::apply_component_theme(
                 crate::theme::theme_palette("github-light"),
                 gpui::font("Arial"),
@@ -1682,6 +1682,7 @@ mod tests {
                 cx,
             );
         });
+        let (cx, activations) = tab_close_fixture(cx);
         draw_fixture(cx);
         let bounds = cx
             .debug_bounds("test-session-tab-close")
