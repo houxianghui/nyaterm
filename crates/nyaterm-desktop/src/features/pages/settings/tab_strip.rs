@@ -70,7 +70,7 @@ impl NyaTermApp {
             .max_w(px(236.))
             .flex_none()
             .mx_1()
-            .rounded_full()
+            .rounded(nyaterm_ui::radius_pill())
             .pl_3()
             .pr_2()
             .flex()
@@ -138,10 +138,12 @@ impl NyaTermApp {
                     .items_center()
                     .justify_center()
                     .child(
-                        svg()
-                            .path("icons/settings.svg")
+                        div()
+                            .id("settings-tab-glyph")
                             .size(px(14.))
-                            .text_color(rgb(palette.text_muted)),
+                            .flex_none()
+                            .text_color(rgb(palette.text_muted))
+                            .child(svg().path("icons/settings.svg").size(px(14.))),
                     ),
             )
             .child(
@@ -157,7 +159,6 @@ impl NyaTermApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .max_w(px(160.))
                     .text_size(px(12.))
                     .font_weight(if selected {
                         FontWeight(700.)

@@ -1,6 +1,6 @@
 mod chrome;
 pub(in crate::features) use chrome::{
-    APP_OVERLAY_PRIORITY, bounded_dialog_width, child_window_header,
+    APP_OVERLAY_PRIORITY, WorkspaceCornersExt, bounded_dialog_width, child_window_header,
     conversation_panel_header_with_actions, dialog_action_button, full_window_input_layer,
     full_window_overlay_layer, horizontal_resize_handle_borderless,
     horizontal_resize_handle_visual, logo_mark, modal_dialog_shell, modal_overlay_layer,
@@ -14,7 +14,7 @@ mod child_window;
 pub(in crate::features) use child_window::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_options,
     child_window_root, focus_child_window_shell_if_idle,
-    init_key_bindings as init_child_window_key_bindings, modal_scrim_is_drawn,
+    init_key_bindings as init_child_window_key_bindings, modal_scrim_is_drawn, open_child_window,
 };
 
 mod inspector_widgets;

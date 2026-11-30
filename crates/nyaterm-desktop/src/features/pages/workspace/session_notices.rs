@@ -190,7 +190,11 @@ mod tests {
     impl Render for NoticeFixture {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let content = self.0.update(cx, |app, cx| {
-                app.workspace_tab_session_content("s1".into(), cx)
+                app.workspace_tab_session_content(
+                    "s1".into(),
+                    crate::models::WorkspaceCorners::ALL,
+                    cx,
+                )
             });
             div().size_full().flex().child(content)
         }

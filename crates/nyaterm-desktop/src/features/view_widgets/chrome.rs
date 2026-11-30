@@ -21,6 +21,33 @@ pub(in crate::features) fn logo_mark(palette: ThemePalette) -> impl IntoElement 
         .child(nyaterm_ui::icons::nyaterm_app_icon(palette, 22.))
 }
 
+/// Paint the workspace corners that a background layer actually touches.
+///
+/// GPUI's content mask is rectangular only, so no container can clip a child
+/// background to its rounded corners. Every layer whose background reaches the
+/// workspace outline applies this to itself; layers inside splits pass `NONE`
+/// for their internal edges and stay square.
+pub(in crate::features) trait WorkspaceCornersExt:
+    gpui::Styled + FluentBuilder + Sized
+{
+    fn with_workspace_corners(self, corners: crate::models::WorkspaceCorners) -> Self {
+        self.when(corners.top && corners.left, |this| {
+            this.rounded_tl(radius_md())
+        })
+        .when(corners.top && corners.right, |this| {
+            this.rounded_tr(radius_md())
+        })
+        .when(corners.bottom && corners.left, |this| {
+            this.rounded_bl(radius_md())
+        })
+        .when(corners.bottom && corners.right, |this| {
+            this.rounded_br(radius_md())
+        })
+    }
+}
+
+impl<T: gpui::Styled + FluentBuilder> WorkspaceCornersExt for T {}
+
 pub(in crate::features) use nyaterm_ui::resize_handle::{
     horizontal_resize_handle_borderless, horizontal_resize_handle_visual,
     vertical_resize_handle_visual,

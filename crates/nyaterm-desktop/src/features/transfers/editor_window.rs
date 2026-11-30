@@ -13,6 +13,7 @@ use crate::features::{
     view_widgets::{
         ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
         child_window_options, child_window_root, focus_child_window_shell_if_idle,
+        open_child_window,
     },
 };
 
@@ -171,21 +172,22 @@ fn open_remote_file_editor_window_now_from_app(app: Entity<NyaTermApp>, cx: &mut
     let options = child_window_options(&spec, parent, cx);
     let close_app = app.clone();
     let view_app = app.clone();
-    let result: anyhow::Result<NyaWindowHandle> = cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, move |window, cx| {
-            let handle = window.window_handle().downcast::<NyaRoot>();
-            close_app.update(cx, |app, cx| {
-                app.close_transfer_editor(cx);
-                let should_close = !app.transfer.has_window_editor_documents();
-                if should_close && let Some(handle) = handle {
-                    app.transfer.clear_editor_window_if(handle);
-                }
-                should_close
-            })
+    let result: anyhow::Result<NyaWindowHandle> =
+        open_child_window(options, cx, move |window, cx| {
+            window.on_window_should_close(cx, move |window, cx| {
+                let handle = window.window_handle().downcast::<NyaRoot>();
+                close_app.update(cx, |app, cx| {
+                    app.close_transfer_editor(cx);
+                    let should_close = !app.transfer.has_window_editor_documents();
+                    if should_close && let Some(handle) = handle {
+                        app.transfer.clear_editor_window_if(handle);
+                    }
+                    should_close
+                })
+            });
+            let view = cx.new(|cx| RemoteFileEditorWindow::new(view_app, chrome, cx));
+            cx.new(|cx| nya_root(view, window, cx))
         });
-        let view = cx.new(|cx| RemoteFileEditorWindow::new(view_app, chrome, cx));
-        cx.new(|cx| nya_root(view, window, cx))
-    });
 
     app.update(cx, |app, cx| match result {
         Ok(handle) => {

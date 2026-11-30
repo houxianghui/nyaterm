@@ -96,21 +96,14 @@ impl TerminalSurface {
         height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // No resting divider line: the rail keeps its hit area and markers only,
+        // so no vertical seam separates the terminal from the edge.
         let mut rail = div()
             .absolute()
             .right_0()
             .top_0()
             .w(px(COMMAND_RAIL_WIDTH))
-            .h_full()
-            .child(
-                div()
-                    .absolute()
-                    .left(px(8.0))
-                    .top_0()
-                    .w(px(1.0))
-                    .h_full()
-                    .bg(rgb(self.palette.border)),
-            );
+            .h_full();
         if self.protocol_state.alternate_screen || self.protocol_state.mouse_reporting {
             return rail.into_any_element();
         }
@@ -274,7 +267,8 @@ mod tests {
     impl Render for Host {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let canvas = self.app.update(cx, |app, cx| {
-                app.terminal_canvas_for("s1".into(), cx).into_any_element()
+                app.terminal_canvas_for("s1".into(), crate::models::WorkspaceCorners::NONE, cx)
+                    .into_any_element()
             });
             div().size_full().flex().child(canvas)
         }

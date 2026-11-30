@@ -51,6 +51,7 @@ time.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
+unicode-width = "0.2"
 raw-window-handle = "0.6"
 tray-icon = { version = "=0.24.2", default-features = false, features = ["gtk"] }
 uuid.workspace = true

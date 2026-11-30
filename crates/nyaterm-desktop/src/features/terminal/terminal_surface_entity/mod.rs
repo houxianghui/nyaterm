@@ -1,3 +1,4 @@
+use crate::features::view_widgets::WorkspaceCornersExt;
 use gpui::{
     Context, Entity, FontFallbacks, IntoElement, MouseButton, Render, ScrollDelta, ScrollEvent,
     SharedString, WeakEntity, Window, div, font, prelude::*, px, rgb, rgba,
@@ -436,6 +437,7 @@ pub(in crate::features) struct TerminalSurface {
     performance_overlay: Option<TerminalPerformanceOverlay>,
     skipped_output_chars: u64,
     transparent_background: bool,
+    workspace_corners: crate::models::WorkspaceCorners,
     is_active: bool,
     protocol_state: TerminalProtocolState,
     zebra_stripes_enabled: bool,
@@ -524,6 +526,7 @@ impl TerminalSurface {
             performance_overlay: None,
             skipped_output_chars: 0,
             transparent_background: false,
+            workspace_corners: crate::models::WorkspaceCorners::NONE,
             is_active: false,
             protocol_state: TerminalProtocolState::default(),
             zebra_stripes_enabled: false,
@@ -1828,6 +1831,22 @@ impl TerminalSurface {
         true
     }
 
+    /// Which workspace corners this surface paints.
+    ///
+    /// GPUI's content mask is rectangular, so no ancestor can clip this
+    /// background to the workspace container's rounded corners. Each leaf paints
+    /// only the corners on the workspace outline; internal split edges stay square.
+    pub(in crate::features) fn set_workspace_corners(
+        &mut self,
+        corners: crate::models::WorkspaceCorners,
+    ) -> bool {
+        if self.workspace_corners == corners {
+            return false;
+        }
+        self.workspace_corners = corners;
+        true
+    }
+
     pub(in crate::features) fn set_protocol_state(
         &mut self,
         protocol_state: TerminalProtocolState,
@@ -2886,8 +2905,6 @@ impl TerminalSurface {
                     .id(SharedString::from(track_id))
                     .relative()
                     .size_full()
-                    .border_l_1()
-                    .border_color(rgb(palette.border))
                     .bg(rgba(terminal_scrollbar_track_color(palette)))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, {
@@ -3518,6 +3535,7 @@ impl Render for TerminalSurface {
             .flex()
             .flex_row()
             .relative()
+            .with_workspace_corners(self.workspace_corners)
             .bg(if self.transparent_background {
                 rgba(palette.terminal_bg << 8)
             } else {

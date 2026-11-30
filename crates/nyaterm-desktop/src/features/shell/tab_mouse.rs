@@ -9,7 +9,7 @@ use gpui::{
 };
 use nyaterm_core::{assets::build_group_path, models::Group, truncate_preview};
 use nyaterm_ui::NyaIconButton;
-use nyaterm_ui::{radius_md, radius_sm};
+use nyaterm_ui::{radius_md, radius_pill, radius_sm};
 
 use crate::features::{NyaTermApp, formatting::short_id, view_widgets::mono_icon};
 use crate::theme::ThemePalette;
@@ -76,19 +76,23 @@ impl SessionTabDragPreview {
 impl Render for SessionTabDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         // GPUI already subtracts the actual grab offset from the pointer.
+        // Keep the ghost capsule-shaped and the same height as the live pill so
+        // it lands where the drop will put it.
         div()
             .w(px(self.width))
-            .h(px(36.))
+            .h(px(28.))
+            .rounded(radius_pill())
             .pl_3()
             .pr_2()
             .flex()
             .items_center()
             .gap_2()
-            .border_r_1()
+            .border_1()
             .border_color(rgb(self.payload.preview_border))
             .bg(rgb(self.payload.preview_background))
             .shadow_lg()
             .relative()
+            .overflow_hidden()
             .child(
                 div()
                     .absolute()

@@ -4048,7 +4048,8 @@
     "closeOthers": "Fermer les autres onglets",
     "closeRight": "Fermer les onglets à droite",
     "closeGroup": "Fermer le groupe",
-    "closeAll": "Fermer tous les onglets"
+    "closeAll": "Fermer tous les onglets",
+    "closeTab": "Fermer l'onglet"
   },
   "tabCtx": {
     "close": "Fermer",

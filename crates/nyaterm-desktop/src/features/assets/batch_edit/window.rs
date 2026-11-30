@@ -15,7 +15,7 @@ use rust_i18n::t;
 use crate::features::NyaTermApp;
 use crate::features::view_widgets::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
-    child_window_options, child_window_root, focus_child_window_shell_if_idle,
+    child_window_options, child_window_root, focus_child_window_shell_if_idle, open_child_window,
 };
 
 pub(in crate::features) struct AssetBatchEditWindow {
@@ -180,22 +180,23 @@ fn open_asset_batch_edit_window_now_from_app(app: Entity<NyaTermApp>, cx: &mut A
     let generation = app.read(cx).start_workspace.asset_batch().generation();
     let close_app = app.clone();
     let view_app = app.clone();
-    let result: anyhow::Result<NyaWindowHandle> = cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, move |_, cx| {
-            close_app.update(cx, |app, cx| {
-                if app
-                    .start_workspace
-                    .asset_batch()
-                    .matches_generation(generation)
-                {
-                    app.dismiss_asset_batch_edit(cx);
-                }
+    let result: anyhow::Result<NyaWindowHandle> =
+        open_child_window(options, cx, move |window, cx| {
+            window.on_window_should_close(cx, move |_, cx| {
+                close_app.update(cx, |app, cx| {
+                    if app
+                        .start_workspace
+                        .asset_batch()
+                        .matches_generation(generation)
+                    {
+                        app.dismiss_asset_batch_edit(cx);
+                    }
+                });
+                true
             });
-            true
+            let view = cx.new(|cx| AssetBatchEditWindow::new(view_app, chrome, cx));
+            cx.new(|cx| nya_root(view, window, cx))
         });
-        let view = cx.new(|cx| AssetBatchEditWindow::new(view_app, chrome, cx));
-        cx.new(|cx| nya_root(view, window, cx))
-    });
 
     app.update(cx, |app, cx| match result {
         Ok(handle) => {

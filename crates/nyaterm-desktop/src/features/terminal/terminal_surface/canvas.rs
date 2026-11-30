@@ -3,6 +3,7 @@ use rust_i18n::t;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use crate::features::view_widgets::WorkspaceCornersExt;
 use gpui::{
     ClickEvent, Context, FontWeight, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
     SharedString, div, prelude::*, px, rgb, rgba,
@@ -218,6 +219,7 @@ impl NyaTermApp {
     pub(in crate::features) fn terminal_canvas_for(
         &mut self,
         session_id: String,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let render_started_at = Instant::now();
@@ -495,13 +497,7 @@ impl NyaTermApp {
             );
             let ts_w = gutter_metrics.timestamp_width;
             let ln_w = gutter_metrics.line_number_width;
-            let mut gutter = div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .mr(px(10.))
-                .border_r_1()
-                .border_color(rgb(palette.border));
+            let mut gutter = div().flex().flex_col().flex_none().mr(px(10.));
             let gutter_row_count = terminal_gutter_row_count(snapshot.as_ref());
             for line_index in 0..line_count.min(gutter_row_count) {
                 let snapshot_row = snapshot.row(line_index);
@@ -549,6 +545,11 @@ impl NyaTermApp {
             // Do not rebuild surface paint state on every shell paint — frames and
             // local interactions already sync the entity. Only cold-start once.
             let surface = self.ensure_terminal_surface(&session_id, cx);
+            // The surface paints the terminal background itself, so it is the layer
+            // that must round the workspace card's bottom corners.
+            surface.update(cx, |surface, _| {
+                surface.set_workspace_corners(corners);
+            });
             let needs_seed = !surface.read(cx).has_snapshot();
             if needs_seed {
                 self.sync_terminal_surface_paint(&session_id, cx);
@@ -703,10 +704,15 @@ impl NyaTermApp {
 
         // Menus and terminal chrome inherit the UI typography. Terminal text
         // surfaces set their own font so it cannot leak into popup labels.
+        //
+        // GPUI's content mask is rectangular, so the workspace container cannot
+        // clip this background to its rounded corners. Only corners on the
+        // workspace outline are painted round; split panes stay square inside.
         let canvas = div()
             .flex_1()
             .h_full()
             .min_h_0()
+            .with_workspace_corners(corners)
             .bg(self.shell_terminal_surface_color(palette.terminal_bg))
             .text_color(rgb(palette.terminal_fg))
             .child(

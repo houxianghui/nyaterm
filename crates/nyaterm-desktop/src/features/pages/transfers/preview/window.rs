@@ -35,6 +35,7 @@ use crate::features::{
     view_widgets::{
         ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
         child_window_options, child_window_root, focus_child_window_shell_if_idle,
+        open_child_window,
     },
 };
 use crate::models::{PreviewContent, TransferPreviewState};
@@ -1168,20 +1169,21 @@ fn open_remote_file_preview_window_now_from_app(app: Entity<NyaTermApp>, cx: &mu
     let options = child_window_options(&spec, parent, cx);
     let close_app = app.clone();
     let view_app = app.clone();
-    let result: anyhow::Result<NyaWindowHandle> = cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, move |_, cx| {
-            close_app.update(cx, |app, cx| {
-                app.close_transfer_preview(cx);
-                let should_close = !app.transfer.preview_has_workspace();
-                if should_close {
-                    app.transfer.clear_preview_window_tracking();
-                }
-                should_close
-            })
+    let result: anyhow::Result<NyaWindowHandle> =
+        open_child_window(options, cx, move |window, cx| {
+            window.on_window_should_close(cx, move |_, cx| {
+                close_app.update(cx, |app, cx| {
+                    app.close_transfer_preview(cx);
+                    let should_close = !app.transfer.preview_has_workspace();
+                    if should_close {
+                        app.transfer.clear_preview_window_tracking();
+                    }
+                    should_close
+                })
+            });
+            let view = cx.new(|cx| RemoteFilePreviewWindow::new(view_app, chrome, cx));
+            cx.new(|cx| nya_root(view, window, cx))
         });
-        let view = cx.new(|cx| RemoteFilePreviewWindow::new(view_app, chrome, cx));
-        cx.new(|cx| nya_root(view, window, cx))
-    });
 
     app.update(cx, |app, cx| match result {
         Ok(handle) => {

@@ -27,7 +27,8 @@ impl gpui::Render for BlockCanvasHost {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         use gpui::{InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _};
         let canvas = self.app.update(cx, |app, cx| {
-            app.terminal_canvas_for("s1".into(), cx).into_any_element()
+            app.terminal_canvas_for("s1".into(), crate::models::WorkspaceCorners::NONE, cx)
+                .into_any_element()
         });
         let move_app = self.app.clone();
         let up_app = self.app.clone();

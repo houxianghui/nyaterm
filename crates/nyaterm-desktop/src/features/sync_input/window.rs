@@ -10,7 +10,7 @@ use rust_i18n::t;
 use crate::features::NyaTermApp;
 use crate::features::view_widgets::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
-    child_window_options, child_window_root, focus_child_window_shell_if_idle,
+    child_window_options, child_window_root, focus_child_window_shell_if_idle, open_child_window,
 };
 
 struct SyncGroupsWindow {
@@ -155,16 +155,17 @@ fn open_sync_groups_window(app: Entity<NyaTermApp>, cx: &mut App) {
     let options = child_window_options(&spec, app.read(cx).shell.main_window(), cx);
     let close_app = app.clone();
     let view_app = app.clone();
-    let result: anyhow::Result<NyaWindowHandle> = cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, move |window, cx| {
-            close_sync_groups_window(&close_app, window, cx);
-            true
+    let result: anyhow::Result<NyaWindowHandle> =
+        open_child_window(options, cx, move |window, cx| {
+            window.on_window_should_close(cx, move |window, cx| {
+                close_sync_groups_window(&close_app, window, cx);
+                true
+            });
+            let focus = view_app.read(cx).sync_input.focus().clone();
+            window.focus(&focus, cx);
+            let view = cx.new(|cx| SyncGroupsWindow::new(view_app, chrome, cx));
+            cx.new(|cx| nya_root(view, window, cx))
         });
-        let focus = view_app.read(cx).sync_input.focus().clone();
-        window.focus(&focus, cx);
-        let view = cx.new(|cx| SyncGroupsWindow::new(view_app, chrome, cx));
-        cx.new(|cx| nya_root(view, window, cx))
-    });
     app.update(cx, |app, cx| {
         match result {
             Ok(handle) => {

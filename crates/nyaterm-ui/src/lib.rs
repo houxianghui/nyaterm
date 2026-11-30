@@ -95,8 +95,8 @@ pub use selection::{
 pub use settings::{NyaSettingsLayout, NyaSettingsNavGroup, NyaSettingsNavItem};
 pub use sizing::NYA_FORM_CONTROL_HEIGHT_PX;
 pub use sizing::{
-    NYA_RADIUS_LG_PX, NYA_RADIUS_MD_PX, NYA_RADIUS_SM_PX, NYA_RADIUS_XL_PX, radius_lg, radius_md,
-    radius_sm, radius_xl,
+    NYA_RADIUS_LG_PX, NYA_RADIUS_MD_PX, NYA_RADIUS_PILL_PX, NYA_RADIUS_SM_PX, NYA_RADIUS_XL_PX,
+    radius_lg, radius_md, radius_pill, radius_sm, radius_xl,
 };
 pub use tabs::{NyaTabItem, NyaTabs, NyaTabsVariant};
 pub use theme::{

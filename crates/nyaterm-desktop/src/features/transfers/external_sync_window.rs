@@ -13,6 +13,7 @@ use crate::features::{
     view_widgets::{
         ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
         child_window_options, child_window_root, focus_child_window_shell_if_idle,
+        open_child_window,
     },
 };
 
@@ -178,19 +179,20 @@ fn open_transfer_external_sync_window_now_from_app(
     let close_prompt_id = prompt_id.clone();
     let view_app = app.clone();
     let view_prompt_id = prompt_id.clone();
-    let result: anyhow::Result<NyaWindowHandle> = cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, move |_, cx| {
-            close_app.update(cx, |app, cx| {
-                app.ignore_external_editor_sync_prompt(&close_prompt_id, cx);
+    let result: anyhow::Result<NyaWindowHandle> =
+        open_child_window(options, cx, move |window, cx| {
+            window.on_window_should_close(cx, move |_, cx| {
+                close_app.update(cx, |app, cx| {
+                    app.ignore_external_editor_sync_prompt(&close_prompt_id, cx);
+                });
+                true
             });
-            true
+            let prompt_focus = view_app.read(cx).transfer.external_sync_focus().clone();
+            window.focus(&prompt_focus, cx);
+            let view =
+                cx.new(|cx| TransferExternalSyncWindow::new(view_app, view_prompt_id, chrome, cx));
+            cx.new(|cx| nya_root(view, window, cx))
         });
-        let prompt_focus = view_app.read(cx).transfer.external_sync_focus().clone();
-        window.focus(&prompt_focus, cx);
-        let view =
-            cx.new(|cx| TransferExternalSyncWindow::new(view_app, view_prompt_id, chrome, cx));
-        cx.new(|cx| nya_root(view, window, cx))
-    });
 
     app.update(cx, |app, cx| match result {
         Ok(handle) => {

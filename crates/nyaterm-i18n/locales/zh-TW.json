@@ -4048,7 +4048,8 @@
     "closeOthers": "關閉其他分頁",
     "closeRight": "關閉右側分頁",
     "closeGroup": "關閉分組",
-    "closeAll": "關閉全部分頁"
+    "closeAll": "關閉全部分頁",
+    "closeTab": "關閉分頁"
   },
   "tabCtx": {
     "close": "關閉工作階段",

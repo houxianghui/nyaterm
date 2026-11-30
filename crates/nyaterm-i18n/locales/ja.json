@@ -4048,7 +4048,8 @@
     "closeOthers": "他のタブを閉じる",
     "closeRight": "右側のタブを閉じる",
     "closeGroup": "グループを閉じる",
-    "closeAll": "すべてのタブを閉じる"
+    "closeAll": "すべてのタブを閉じる",
+    "closeTab": "タブを閉じる"
   },
   "tabCtx": {
     "close": "閉じる",

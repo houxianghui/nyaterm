@@ -1,4 +1,5 @@
 use gpui::{Context, IntoElement, div, prelude::*, px};
+use nyaterm_ui::radius_md;
 
 use self::browser::transfer_browser_view;
 use self::panel::TransferPanel;
@@ -113,11 +114,17 @@ pub(in crate::features::pages::transfers) fn transfer_panel(
     let transfer_height = snapshot.panel_height;
 
     // Tauri AppPanelContent: FileExplorer (flex-1) + vertical resize + FileTransfer fixed height.
+    // GPUI clips content to a rectangular mask only, so the panel container's
+    // rounded corners cannot clip these backgrounds. Every layer that paints the
+    // bottom edge rounds the bottom corners itself, matching `radius_md` on the
+    // side-panel container; otherwise the file browser paints them square again.
     div()
         .size_full()
         .flex()
         .flex_col()
         .overflow_hidden()
+        .rounded_bl(radius_md())
+        .rounded_br(radius_md())
         .bg(chrome.transparent_surface)
         .child(
             div()

@@ -6,13 +6,18 @@ use gpui::{
 
 use super::super::super::NyaTermApp;
 use crate::features::formatting::short_id;
+use crate::features::view_widgets::WorkspaceCornersExt;
 use crate::features::view_widgets::connection_spinner;
 use crate::models::{WorkspacePaneNode, WorkspaceSplitDirection};
 use crate::widgets::small_button;
 use nyaterm_core::truncate_preview;
 
 impl NyaTermApp {
-    fn workspace_reconnect_pending_state(&self, session_id: &str) -> impl IntoElement {
+    fn workspace_reconnect_pending_state(
+        &self,
+        session_id: &str,
+        corners: crate::models::WorkspaceCorners,
+    ) -> impl IntoElement {
         let palette = self.theme_palette();
         let name = self
             .session
@@ -26,6 +31,7 @@ impl NyaTermApp {
             .items_center()
             .justify_center()
             .gap_3()
+            .with_workspace_corners(corners)
             .bg(self.shell_terminal_surface_color(self.theme_palette().ui_terminal_bg))
             .child(connection_spinner(
                 SharedString::from(format!("reconnect-spinner-{session_id}")),
@@ -61,6 +67,7 @@ impl NyaTermApp {
         &mut self,
         session_id: String,
         error: String,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.theme_palette();
@@ -72,6 +79,7 @@ impl NyaTermApp {
             .items_center()
             .justify_center()
             .gap_3()
+            .with_workspace_corners(corners)
             .bg(self.shell_terminal_surface_color(self.theme_palette().ui_terminal_bg))
             .child(
                 svg()
@@ -116,12 +124,13 @@ impl NyaTermApp {
     pub(super) fn workspace_session_content(
         &mut self,
         session_id: String,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let reconnect_pending = self.session.start_reconnect_is_pending(&session_id);
         if reconnect_pending {
             return self
-                .workspace_reconnect_pending_state(&session_id)
+                .workspace_reconnect_pending_state(&session_id, corners)
                 .into_any_element();
         }
         if let Some(error) = self
@@ -130,7 +139,7 @@ impl NyaTermApp {
             .map(str::to_string)
         {
             return self
-                .workspace_reconnect_failed_state(session_id, error, cx)
+                .workspace_reconnect_failed_state(session_id, error, corners, cx)
                 .into_any_element();
         }
         let content = if matches!(
@@ -146,7 +155,7 @@ impl NyaTermApp {
         } else if self.session_is_sftp_only(&session_id) {
             self.sftp_session_content(&session_id)
         } else {
-            self.terminal_canvas_for(session_id.clone(), cx)
+            self.terminal_canvas_for(session_id.clone(), corners, cx)
                 .into_any_element()
         };
         self.with_session_notice_bar(&session_id, content, cx)
@@ -160,18 +169,33 @@ impl NyaTermApp {
     pub(super) fn workspace_tab_session_content(
         &mut self,
         session_id: String,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let tab_root = self.tab_root_for_session(&session_id);
         let Some(root) = self.shell.workspace_pane_root(&tab_root).cloned() else {
-            return self.workspace_session_content(session_id, cx);
+            return self.workspace_session_content(session_id, corners, cx);
         };
         let host_is_hidden = !root.session_ids().iter().any(|id| id == &tab_root);
-        let tree = self.render_workspace_pane_node(root, cx);
+        let has_tmux_strip = self.tmux.is_control_session(&tab_root);
+        // A trailing tmux strip owns the bottom corners, so the tree above it
+        // must keep the shared edge square.
+        let tree = self.render_workspace_pane_node(
+            root,
+            if has_tmux_strip {
+                crate::models::WorkspaceCorners {
+                    bottom: false,
+                    ..corners
+                }
+            } else {
+                corners
+            },
+            cx,
+        );
         let mut area = div().flex_1().min_h_0().min_w_0().flex().flex_col();
         area = area.child(div().flex_1().min_h_0().min_w_0().child(tree));
-        if self.tmux.is_control_session(&tab_root) {
-            area = area.child(self.tmux_window_strip(&tab_root, cx));
+        if has_tmux_strip {
+            area = area.child(self.tmux_window_strip(&tab_root, corners, cx));
         }
         let content = area.into_any_element();
         if host_is_hidden {
@@ -184,11 +208,12 @@ impl NyaTermApp {
     pub(super) fn render_workspace_pane_node(
         &mut self,
         node: WorkspacePaneNode,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         match node {
             WorkspacePaneNode::Leaf { session_id } => {
-                let content = self.workspace_session_content(session_id.clone(), cx);
+                let content = self.workspace_session_content(session_id.clone(), corners, cx);
                 let focus_id = session_id.clone();
                 let pane = div()
                     .id(SharedString::from(format!("workspace-leaf-{session_id}")))
@@ -227,8 +252,12 @@ impl NyaTermApp {
                 first,
                 second,
             } => {
-                let first_el = self.render_workspace_pane_node(*first, cx);
-                let second_el = self.render_workspace_pane_node(*second, cx);
+                let (first_corners, second_corners) = match direction {
+                    WorkspaceSplitDirection::Horizontal => corners.split_horizontal(),
+                    WorkspaceSplitDirection::Vertical => corners.split_vertical(),
+                };
+                let first_el = self.render_workspace_pane_node(*first, first_corners, cx);
+                let second_el = self.render_workspace_pane_node(*second, second_corners, cx);
                 let divider = self.workspace_split_resize_handle(id.clone(), direction, cx);
                 let primary_basis =
                     relative(WorkspacePaneNode::primary_weight(ratio_percent) / 100.);
@@ -322,16 +351,29 @@ mod tests {
             let stage = self.stage;
             let content = self.app.update(cx, |app, cx| match stage {
                 Stage::Empty => app.empty_workspace_state(cx),
-                Stage::Pending => app.pending_workspace_state().into_any_element(),
-                Stage::Failed => app.failed_workspace_state(cx).into_any_element(),
+                Stage::Pending => app
+                    .pending_workspace_state(crate::models::WorkspaceCorners::NONE)
+                    .into_any_element(),
+                Stage::Failed => app
+                    .failed_workspace_state(crate::models::WorkspaceCorners::NONE, cx)
+                    .into_any_element(),
                 Stage::Terminal => app
-                    .terminal_canvas_for("s0".to_string(), cx)
+                    .terminal_canvas_for(
+                        "s0".to_string(),
+                        crate::models::WorkspaceCorners::NONE,
+                        cx,
+                    )
                     .into_any_element(),
                 Stage::ReconnectPending => app
-                    .workspace_reconnect_pending_state("s0")
+                    .workspace_reconnect_pending_state("s0", crate::models::WorkspaceCorners::NONE)
                     .into_any_element(),
                 Stage::ReconnectFailed => app
-                    .workspace_reconnect_failed_state("s0".to_string(), String::new(), cx)
+                    .workspace_reconnect_failed_state(
+                        "s0".to_string(),
+                        String::new(),
+                        crate::models::WorkspaceCorners::NONE,
+                        cx,
+                    )
                     .into_any_element(),
             });
             div().size_full().flex().child(content)

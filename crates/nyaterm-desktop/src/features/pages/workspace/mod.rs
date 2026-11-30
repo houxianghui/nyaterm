@@ -2,7 +2,8 @@ use gpui::{Context, IntoElement, div, prelude::*};
 use rust_i18n::t;
 
 use super::super::NyaTermApp;
-use crate::models::WorkspacePaneNode;
+use crate::models::{BottomPanelMode, WorkspaceCorners, WorkspacePaneNode};
+use nyaterm_ui::radius_md;
 
 #[cfg(test)]
 mod group_tests;
@@ -63,6 +64,10 @@ impl NyaTermApp {
                     .items_center()
                     .justify_end()
                     .px_3()
+                    // The pane-focus toolbar is the topmost chrome here, so it
+                    // paints the workspace top corners instead of the terminal.
+                    .rounded_tl(radius_md())
+                    .rounded_tr(radius_md())
                     .child(
                         div()
                             .id("exit-pane-focus")
@@ -84,11 +89,27 @@ impl NyaTermApp {
                     .min_w_0()
                     .flex()
                     .child(measurement)
-                    .child(self.workspace_terminal_area(cx)),
+                    .child(self.workspace_terminal_area(
+                        WorkspaceCorners {
+                            top: false,
+                            ..WorkspaceCorners::ALL
+                        },
+                        cx,
+                    )),
             );
         }
         if show_tab_strip {
             workspace = workspace.child(self.session_tab_strip(cx));
+        }
+
+        // Only the outermost chrome paints a corner: the tab strip owns the top
+        // corners when visible, and an open bottom panel owns the bottom ones.
+        let mut terminal_corners = WorkspaceCorners::ALL;
+        if show_tab_strip {
+            terminal_corners.top = false;
+        }
+        if !matches!(self.shell.bottom_panel_mode(), BottomPanelMode::Hidden) {
+            terminal_corners.bottom = false;
         }
 
         workspace
@@ -100,13 +121,17 @@ impl NyaTermApp {
                     .min_w_0()
                     .flex()
                     .child(measurement)
-                    .child(self.workspace_terminal_area(cx)),
+                    .child(self.workspace_terminal_area(terminal_corners, cx)),
             )
             .child(self.bottom_panel_resize_handle(cx))
             .child(self.bottom_panel_view(cx))
     }
 
-    fn workspace_terminal_area(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn workspace_terminal_area(
+        &mut self,
+        corners: WorkspaceCorners,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let palette = self.theme_palette();
         if !self.shell.pane_focus_mode() {
             // Multi-leaf tab windows (Tauri TabWindowsWorkspace) take precedence over
@@ -117,15 +142,15 @@ impl NyaTermApp {
                     .min_h_0()
                     .min_w_0()
                     .bg(self.shell_transparent_color(palette.bg))
-                    .child(self.render_terminal_window_tree(window_root, cx))
+                    .child(self.render_terminal_window_tree(window_root, corners, cx))
                     .into_any_element();
             }
         }
         if self.session.start_has_active_pending() {
-            return self.pending_workspace_state().into_any_element();
+            return self.pending_workspace_state(corners).into_any_element();
         }
         if self.session.start_has_active_failed() {
-            return self.failed_workspace_state(cx).into_any_element();
+            return self.failed_workspace_state(corners, cx).into_any_element();
         }
         if self
             .session
@@ -133,19 +158,20 @@ impl NyaTermApp {
             .is_none_or(|id| self.shell.session_tab_is_hidden(id))
         {
             if self.session.start_has_pending() {
-                return self.pending_workspace_state().into_any_element();
+                return self.pending_workspace_state(corners).into_any_element();
             }
             if self.session.start_has_failed()
                 || (self.shell.last_connect_failure_name().is_some()
                     && self.shell.last_connect_failure_error().is_some())
             {
-                return self.failed_workspace_state(cx).into_any_element();
+                return self.failed_workspace_state(corners, cx).into_any_element();
             }
             return self.empty_workspace_state(cx).into_any_element();
         }
         if self.shell.pane_focus_mode() {
             return self.render_workspace_pane_node(
                 WorkspacePaneNode::leaf(self.session.active_id_owned().unwrap()),
+                corners,
                 cx,
             );
         }
@@ -162,7 +188,7 @@ impl NyaTermApp {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(self.workspace_tab_session_content(active_id, cx)),
+                    .child(self.workspace_tab_session_content(active_id, corners, cx)),
             )
             .into_any_element()
     }

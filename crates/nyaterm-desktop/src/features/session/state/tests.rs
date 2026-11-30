@@ -524,7 +524,8 @@ impl gpui::Render for FailureViewHost {
             let content = if self.strip {
                 app.session_tab_strip(cx)
             } else {
-                app.failed_workspace_state(cx).into_any_element()
+                app.failed_workspace_state(crate::models::WorkspaceCorners::NONE, cx)
+                    .into_any_element()
             };
             gpui::div()
                 .size_full()

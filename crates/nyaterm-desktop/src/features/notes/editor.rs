@@ -21,7 +21,7 @@ use crate::features::{
     view_widgets::{
         ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
         child_window_options, child_window_root, focus_child_window_shell_if_idle,
-        markdown_content_view,
+        markdown_content_view, open_child_window,
     },
 };
 
@@ -1037,31 +1037,33 @@ fn open_note_editor_window(app: Entity<NyaTermApp>, note: NoteDocument, cx: &mut
     let view_app = app.clone();
     let close_app = app.clone();
     let close_note_id = note_id.clone();
-    let result: anyhow::Result<NyaWindowHandle> = cx.open_window(options, move |window, cx| {
-        let note_for_view = note.clone();
-        let view_app_for_close = close_app.clone();
-        let close_id = close_note_id.clone();
-        let view =
-            cx.new(|cx| NoteEditorWindow::new(view_app.clone(), note_for_view, chrome, window, cx));
-        let weak_view = view.downgrade();
-        view_app.update(cx, |app, _| {
-            app.notes
-                .register_editor_view(close_note_id.clone(), weak_view.clone());
+    let result: anyhow::Result<NyaWindowHandle> =
+        open_child_window(options, cx, move |window, cx| {
+            let note_for_view = note.clone();
+            let view_app_for_close = close_app.clone();
+            let close_id = close_note_id.clone();
+            let view = cx.new(|cx| {
+                NoteEditorWindow::new(view_app.clone(), note_for_view, chrome, window, cx)
+            });
+            let weak_view = view.downgrade();
+            view_app.update(cx, |app, _| {
+                app.notes
+                    .register_editor_view(close_note_id.clone(), weak_view.clone());
+            });
+            window.on_window_should_close(cx, move |_, cx| {
+                let should_close = weak_view
+                    .update(cx, |editor, cx| editor.request_close(cx))
+                    .unwrap_or(true);
+                if should_close {
+                    view_app_for_close.update(cx, |app, cx| {
+                        app.notes.remove_editor_window(&close_id);
+                        cx.notify();
+                    });
+                }
+                should_close
+            });
+            cx.new(|cx| nya_root(view, window, cx))
         });
-        window.on_window_should_close(cx, move |_, cx| {
-            let should_close = weak_view
-                .update(cx, |editor, cx| editor.request_close(cx))
-                .unwrap_or(true);
-            if should_close {
-                view_app_for_close.update(cx, |app, cx| {
-                    app.notes.remove_editor_window(&close_id);
-                    cx.notify();
-                });
-            }
-            should_close
-        });
-        cx.new(|cx| nya_root(view, window, cx))
-    });
     app.update(cx, |app, _cx| match result {
         Ok(handle) => app.notes.finish_editor_window(note_id, Some(handle)),
         Err(error) => {

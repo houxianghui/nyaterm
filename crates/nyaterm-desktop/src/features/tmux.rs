@@ -16,7 +16,7 @@ use rust_i18n::t;
 
 use super::NyaTermApp;
 use super::text_inputs::TextInputSetup;
-use crate::features::view_widgets::color_icon;
+use crate::features::view_widgets::{WorkspaceCornersExt, color_icon};
 use crate::models::{WorkspacePaneNode, WorkspaceSplitDirection};
 
 /// Per host-SSH-session control state the workspace renders from.
@@ -537,6 +537,7 @@ impl NyaTermApp {
     pub(in crate::features) fn tmux_window_strip(
         &mut self,
         host_session_id: &str,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let palette = self.theme_palette();
@@ -548,12 +549,15 @@ impl NyaTermApp {
             .map(str::to_string)
             .or_else(|| windows.iter().find(|w| w.active).map(|w| w.id.clone()));
 
+        // The strip is the bottom-most chrome of a tmux host, so it paints the
+        // workspace bottom corners that the terminal above it no longer paints.
         let mut strip = div()
             .h(px(36.))
             .flex()
             .items_center()
             .gap_0p5()
             .px_2()
+            .with_workspace_corners(corners)
             .bg(rgb(palette.surface))
             .border_t_1()
             .border_color(rgb(palette.border));

@@ -4048,7 +4048,8 @@
     "closeOthers": "Close Other Tabs",
     "closeRight": "Close Tabs to the Right",
     "closeGroup": "Close Group",
-    "closeAll": "Close All Tabs"
+    "closeAll": "Close All Tabs",
+    "closeTab": "Close Tab"
   },
   "tabCtx": {
     "close": "Close",

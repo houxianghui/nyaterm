@@ -9,7 +9,7 @@ use nyaterm_ui::radius_md;
 impl NyaTermApp {
     pub(in crate::features) fn right_panel(
         &mut self,
-        draw_shared_edge: bool,
+        _draw_shared_edge: bool,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -26,7 +26,6 @@ impl NyaTermApp {
             .flex_col()
             .rounded(radius_md())
             .overflow_hidden()
-            .when(draw_shared_edge, |this| this.border_l_1())
             .border_color(rgb(palette.border))
             .bg(self.shell_surface_color(palette.surface))
             .child(self.side_panel_stack(PanelSide::Right, window, cx));

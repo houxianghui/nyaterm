@@ -4,8 +4,8 @@ use gpui::{
     prelude::*, px, rgb, svg,
 };
 
-use crate::radius_sm;
 use crate::theme::ThemePalette;
+use crate::{radius_md, radius_sm};
 
 /// Tauri EmptyWorkspaceState row: action label (primary) + shortcut key chips.
 pub fn shortcut_action(
@@ -270,6 +270,11 @@ fn panel_header_shell(
     actions: Option<AnyElement>,
 ) -> gpui::Div {
     // Keep controls in flow; narrow panels may need another row for actions.
+    //
+    // GPUI's content mask is rectangular only: a panel container's `rounded +
+    // overflow_hidden` cannot clip this header's own background to the rounded
+    // corners. The header paints the top corners itself, matching the panel
+    // container's `radius_md` so it no longer paints over them as square.
     div()
         .min_h(px(36.))
         .flex_none()
@@ -280,6 +285,8 @@ fn panel_header_shell(
         .gap_x_3()
         .px_3()
         .py(px(3.))
+        .rounded_tl(radius_md())
+        .rounded_tr(radius_md())
         .bg(background)
         .child(heading)
         .when_some(actions, |this, actions| {

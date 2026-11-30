@@ -18,15 +18,6 @@ pub fn vertical_resize_handle_visual(
         .child(
             div()
                 .absolute()
-                .left(px(2.))
-                .top_0()
-                .bottom_0()
-                .w(px(1.))
-                .bg(rgb(palette.border)),
-        )
-        .child(
-            div()
-                .absolute()
                 .left(px(1.))
                 .top_0()
                 .bottom_0()
@@ -44,7 +35,7 @@ pub fn horizontal_resize_handle_visual(
     dragging: bool,
     highlighted: bool,
 ) -> gpui::Div {
-    horizontal_resize_handle_visual_impl(palette, dragging, highlighted, true)
+    horizontal_resize_handle_visual_impl(palette, dragging, highlighted, false)
 }
 
 /// Same hit strip without the resting divider line. Use it where the dragged

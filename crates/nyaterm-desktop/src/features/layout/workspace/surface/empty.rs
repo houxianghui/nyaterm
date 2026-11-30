@@ -4,10 +4,11 @@ use gpui::{Context, FontWeight, IntoElement, SharedString, div, prelude::*, px, 
 use nyaterm_core::truncate_preview;
 
 use crate::features::NyaTermApp;
+use crate::features::view_widgets::WorkspaceCornersExt;
 use crate::features::view_widgets::{
     connection_spinner, empty_workspace_action, nyaterm_logo_mark,
 };
-use crate::models::NavItem;
+use crate::models::{NavItem, WorkspaceCorners};
 
 impl NyaTermApp {
     pub(in crate::features) fn workbench_workspace_state(
@@ -98,7 +99,10 @@ impl NyaTermApp {
             )
     }
 
-    pub(in crate::features) fn pending_workspace_state(&self) -> impl IntoElement {
+    pub(in crate::features) fn pending_workspace_state(
+        &self,
+        corners: WorkspaceCorners,
+    ) -> impl IntoElement {
         let palette = self.theme_palette();
         let name = self
             .session
@@ -114,6 +118,7 @@ impl NyaTermApp {
             .items_center()
             .justify_center()
             .gap_3()
+            .with_workspace_corners(corners)
             .bg(self.shell_terminal_surface_color(self.theme_palette().ui_terminal_bg))
             .child(connection_spinner(
                 SharedString::from("pending-workspace-spinner"),
@@ -134,6 +139,7 @@ impl NyaTermApp {
 
     pub(in crate::features) fn failed_workspace_state(
         &self,
+        corners: WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.theme_palette();
@@ -158,6 +164,7 @@ impl NyaTermApp {
             .items_center()
             .justify_center()
             .gap_3()
+            .with_workspace_corners(corners)
             .bg(self.shell_terminal_surface_color(self.theme_palette().ui_terminal_bg))
             .child(
                 svg()

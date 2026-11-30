@@ -16,6 +16,7 @@ impl NyaTermApp {
     pub(super) fn render_terminal_window_tree(
         &mut self,
         node: TerminalWindowNode,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         match node {
@@ -25,7 +26,7 @@ impl NyaTermApp {
                 tab_ids,
             } => {
                 let active = active_tab_id.or_else(|| tab_ids.first().cloned());
-                self.render_terminal_group(id, active, cx)
+                self.render_terminal_group(id, active, corners, cx)
             }
             TerminalWindowNode::Split {
                 id,
@@ -34,8 +35,12 @@ impl NyaTermApp {
                 first,
                 second,
             } => {
-                let first = self.render_terminal_window_tree(*first, cx);
-                let second = self.render_terminal_window_tree(*second, cx);
+                let (first_corners, second_corners) = match direction {
+                    WorkspaceSplitDirection::Horizontal => corners.split_horizontal(),
+                    WorkspaceSplitDirection::Vertical => corners.split_vertical(),
+                };
+                let first = self.render_terminal_window_tree(*first, first_corners, cx);
+                let second = self.render_terminal_window_tree(*second, second_corners, cx);
                 self.render_terminal_group_split(id, direction, ratio_percent, first, second, cx)
             }
         }
@@ -108,10 +113,21 @@ impl NyaTermApp {
         &mut self,
         id: String,
         active: Option<String>,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let strip = self.session_tab_strip_for_group(Some(id.clone()), cx);
-        let content = self.terminal_group_content(&id, active, cx);
+        let strip = self.session_tab_strip_for_group(Some(id.clone()), corners, cx);
+        // The group strip already paints the top corners. The terminal below it
+        // sits under 36px of chrome, so it must not round its own top edge.
+        let content = self.terminal_group_content(
+            &id,
+            active,
+            crate::models::WorkspaceCorners {
+                top: false,
+                ..corners
+            },
+            cx,
+        );
         let app = cx.weak_entity();
         let measure_id = id.clone();
         let measurement = canvas(
@@ -148,19 +164,20 @@ impl NyaTermApp {
         &mut self,
         group: &str,
         active: Option<String>,
+        corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let pending_here = self.current_terminal_group().as_deref() == Some(group);
         let showing_request = pending_here
             && (self.session.start_has_active_pending() || self.session.start_has_active_failed());
         let content = if pending_here && self.session.start_has_active_pending() {
-            self.pending_workspace_state().into_any_element()
+            self.pending_workspace_state(corners).into_any_element()
         } else if pending_here && self.session.start_has_active_failed() {
-            self.failed_workspace_state(cx).into_any_element()
+            self.failed_workspace_state(corners, cx).into_any_element()
         } else if let Some(active) = &active {
             match crate::models::WorkspaceTabId::from_layout_key(active) {
                 crate::models::WorkspaceTabId::Session(id) => {
-                    self.workspace_tab_session_content(id, cx)
+                    self.workspace_tab_session_content(id, corners, cx)
                 }
                 crate::models::WorkspaceTabId::Editor(id) => self.workspace_editor_content(&id, cx),
                 crate::models::WorkspaceTabId::FileManager(id) => {

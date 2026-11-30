@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::features::{shell::gpui_code_font_family, view_widgets::panel_header_with_actions};
-use nyaterm_ui::{NyaScrollable, NyaTooltip};
+use nyaterm_ui::{NyaScrollable, NyaTooltip, radius_md};
 
 use super::helpers::{TransferJobRowLabels, queue_action_button, transfer_job_row};
 use super::panel::TransferPanel;
@@ -101,6 +101,8 @@ pub(in crate::features::pages::transfers) fn transfer_queue_view(
             .flex()
             .flex_col()
             .overflow_hidden()
+            .rounded_bl(radius_md())
+            .rounded_br(radius_md())
             .bg(chrome.transparent_surface)
             .track_focus(&queue.focus)
             .on_click(cx.listener(|panel, _, window, cx| {
@@ -202,6 +204,8 @@ pub(in crate::features::pages::transfers) fn transfer_queue_view(
                     .px_2()
                     .border_t_1()
                     .border_color(rgb(palette.border))
+                    .rounded_bl(radius_md())
+                    .rounded_br(radius_md())
                     .bg(chrome.transparent_surface)
                     .flex()
                     .items_center()
