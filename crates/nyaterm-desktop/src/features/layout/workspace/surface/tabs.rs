@@ -1549,7 +1549,7 @@ impl NyaTermApp {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Hsla, px, rgb, rgba};
+    use gpui::{Hsla, rgb, rgba};
 
     use super::{
         session_tab_accent, session_tab_background, session_tab_title_color, tab_drop_insert_after,
