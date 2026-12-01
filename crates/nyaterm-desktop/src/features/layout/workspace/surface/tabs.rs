@@ -163,7 +163,12 @@ impl SessionTabStrip {
         };
         let strip = cx.entity().downgrade();
         cx.observe(&app, move |_, _, cx| {
-            _ = strip.update(cx, |_, cx| cx.notify());
+            // The app notifies while it is being updated (including from its own
+            // render), so the strip must not be re-entered synchronously.
+            let strip = strip.clone();
+            cx.defer(move |cx| {
+                _ = strip.update(cx, |_, cx| cx.notify());
+            });
         })
         .detach();
     }
