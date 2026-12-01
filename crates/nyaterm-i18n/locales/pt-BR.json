@@ -2143,6 +2143,7 @@
     "manageGroups": "Grupos...",
     "maximize": "Maximizar",
     "minimize": "Minimizar",
+    "more": "Mais",
     "newLocalTerminal": "Novo terminal local",
     "newSession": "Nova sessão",
     "defaultSessionSettings": "Configurações de sessão padrão",
@@ -3829,6 +3830,7 @@
     "keybindingsIndexedHint": "Pressione o atalho e o número 1.",
     "keybindingsIndexedInvalid": "Falha. Redefinir para o padrão.",
     "keybindingsRecording": "Pressione a combinação de teclas...",
+    "keybindingsNoMatches": "Nenhum atalho corresponde aos filtros",
     "keybindingsReset": "Redefinir",
     "keybindingsResetAll": "Redefinir tudo",
     "keybindingsSearch": "Atalhos de pesquisa...",
@@ -4292,6 +4294,8 @@
     "translationProviders": "Provedores",
     "translationProvidersDesc": "Configure credenciais de API para serviços de tradução. Google e Microsoft não exigem configuração.",
     "triggerLabel": "Gatilho",
+    "uiAnimations": "Animações da interface",
+    "uiAnimationsDesc": "Ativa efeitos de transição e animação na interface. Desative se a interface parecer lenta.",
     "uiFontFamily": "Família de fontes da interface do usuário",
     "uiFontFamilyDesc": "As fontes são usadas em ordem de lista.",
     "uiFontSize": "Tamanho da fonte da IU (px)",
@@ -4596,7 +4600,8 @@
     "closeOthers": "Fechar outras guias",
     "closeRight": "Fechar guias à direita",
     "closeGroup": "Fechar grupo",
-    "closeAll": "Fechar todas as guias"
+    "closeAll": "Fechar todas as guias",
+    "closeTab": "Fechar guia"
   },
   "tabCtx": {
     "close": "Fechar",

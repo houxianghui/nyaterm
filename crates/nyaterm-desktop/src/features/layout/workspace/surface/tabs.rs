@@ -152,6 +152,23 @@ struct SessionTabStrip {
     corners: crate::models::WorkspaceCorners,
 }
 
+impl SessionTabStrip {
+    /// The strip is cached in the shell and renders from the app's state, so
+    /// it must repaint on every app change (session list, trailing menus,
+    /// hover state). GPUI does not observe a weak app entity on its own, so
+    /// subscribe once at mount time.
+    fn observe_app(&self, cx: &mut Context<Self>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let strip = cx.entity().downgrade();
+        cx.observe(&app, move |_, _, cx| {
+            _ = strip.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+}
+
 /// Which trailing menu the strip currently shows inline below its actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionStripInlineMenu {
@@ -955,22 +972,22 @@ impl NyaTermApp {
         self.shell.prune_tab_strips(&groups);
         if let Some(view) = self.shell.tab_strip_view(&group_id) {
             return match view.downcast::<SessionTabStrip>() {
-                Ok(strip) => {
-                    strip.update(cx, |strip, _| strip.corners = corners);
-                    strip.into_any_element()
-                }
+                Ok(strip) => strip.into_any_element(),
                 Err(view) => view.into_any_element(),
             };
         }
         let app = cx.weak_entity();
         let group = group_id.clone();
-        let view: gpui::AnyView = cx
-            .new(|_| SessionTabStrip {
-                app,
-                group,
-                corners,
-            })
-            .into();
+        let strip = cx.new(|_| SessionTabStrip {
+            app,
+            group,
+            corners,
+        });
+        strip.update(cx, |strip, cx| {
+            strip.observe_app(cx);
+            cx.notify();
+        });
+        let view: gpui::AnyView = strip.into();
         self.shell.set_tab_strip_view(group_id, view.clone());
         view.into_any_element()
     }

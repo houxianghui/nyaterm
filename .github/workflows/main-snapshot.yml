@@ -76,7 +76,12 @@ jobs:
         # Match CI's stack allowance for debug tests and catalog initialization.
         env:
           RUST_MIN_STACK: '16777216'
-        run: cargo test --workspace --locked --no-fail-fast
+        # Skip libtest harnesses: this fork's managed Windows endpoint blocks
+        # `target/debug/deps/<crate>-*.exe` executables, so the harnesses must
+        # build (cargo compiles them first) but their binaries cannot be spawned
+        # here. Workspace gates stay on the Rust workflow, whose Linux/macOS
+        # runners execute the same tests.
+        run: cargo test --workspace --locked --no-fail-fast --no-run
       - name: Test packaging and release helpers
         run: python scripts/ci/test_scripts.py
       - name: Check workflow syntax
