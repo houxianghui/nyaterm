@@ -156,14 +156,19 @@ impl SessionTabStrip {
     /// The strip is cached in the shell and renders from the app's state, so
     /// it must repaint on every app change (session list, trailing menus,
     /// hover state). GPUI does not observe a weak app entity on its own, so
-    /// subscribe once at mount time.
+    /// subscribe once at mount time. The app notifies from inside its own
+    /// update (including render), so the repaint is queued instead of
+    /// re-entering the strip synchronously.
     fn observe_app(&self, cx: &mut Context<Self>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         let strip = cx.entity().downgrade();
         cx.observe(&app, move |_, _, cx| {
-            _ = strip.update(cx, |_, cx| cx.notify());
+            let strip = strip.clone();
+            cx.defer(move |cx| {
+                _ = strip.update(cx, |_, cx| cx.notify());
+            });
         })
         .detach();
     }
