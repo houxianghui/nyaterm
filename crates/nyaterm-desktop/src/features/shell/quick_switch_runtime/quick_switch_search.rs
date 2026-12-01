@@ -203,7 +203,7 @@ fn score_term(item: &QuickSwitchItem, term: &SearchTerm, fuzzy: Option<u32>) -> 
                             .is_some_and(|detail| detail.to_lowercase().contains(query)),
                     ) * 160
                 }
-                QuickSwitchItem::Session { .. } => 0,
+                QuickSwitchItem::Session { .. } | QuickSwitchItem::Extension { .. } => 0,
             };
             // A mixed name/number query must not fuzzy-match scattered digits.
             let fuzzy_score = if query.bytes().any(|ch| ch.is_ascii_digit()) {
@@ -238,19 +238,31 @@ fn item_endpoint(item: &QuickSwitchItem) -> Option<(&str, u16)> {
             endpoint.as_ref().map(|(host, port)| (host.as_str(), *port))
         }
         QuickSwitchItem::Connection { connection, .. } => match &connection.config {
-            ConnectionType::Ssh { host, port, .. }
+            ConnectionType::Mosh { host, port, .. }
+            | ConnectionType::Ssh { host, port, .. }
             | ConnectionType::Telnet { host, port, .. }
             | ConnectionType::Rdp { host, port, .. }
-            | ConnectionType::Vnc { host, port, .. } => Some((host, *port)),
+            | ConnectionType::Vnc { host, port, .. }
+            | ConnectionType::Ftp { host, port, .. } => Some((host, *port)),
             ConnectionType::Adb {
                 device: nyaterm_core::models::android::AdbDeviceSelector::Tcp { host, port },
                 ..
             } => Some((host, *port)),
+            ConnectionType::Spice {
+                endpoint, settings, ..
+            } => {
+                let port = if settings.security.require_tls {
+                    endpoint.tls_port
+                } else {
+                    endpoint.port.or(endpoint.tls_port)
+                };
+                port.map(|port| (endpoint.host.expose_secret(), port))
+            }
             ConnectionType::Adb { .. }
             | ConnectionType::LocalTerminal { .. }
             | ConnectionType::Serial { .. } => None,
         },
-        QuickSwitchItem::Pending { .. } => None,
+        QuickSwitchItem::Pending { .. } | QuickSwitchItem::Extension { .. } => None,
     }
 }
 

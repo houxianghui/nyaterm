@@ -31,6 +31,8 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
+mod failure_page;
+
 #[test]
 fn host_key_prompt_accept_and_reject_restore_terminal_input_focus() {
     let root = TestConfigDir::new("nyaterm-host-key-focus");
@@ -158,6 +160,7 @@ fn consuming_an_entire_sideband_prefix_keeps_ui_routing_after_the_drain_complete
 fn pending(name: &str) -> PendingSessionStart {
     PendingSessionStart {
         preparing: false,
+        offer_serial_reconnect_selection: false,
         mcp_open_operation_id: None,
         requested_ssh_runtime_mode: None,
         attempt: Default::default(),
@@ -350,6 +353,7 @@ fn failed_retry_replaces_the_moved_tab_on_success_with_a_fresh_attempt() {
                         multiplex_handle: None,
                         launch_config: Some(config),
                         cleanup: None,
+                        ftp_service: None,
                     }),
                 },
                 cx,
@@ -930,6 +934,7 @@ fn session_state_with_runtime(
     let focus = || cx.update(|cx| cx.focus_handle());
     SessionFeatureState::new(
         manager,
+        Default::default(),
         ssh_connections,
         event_bridge,
         test_otp_provider(root),
@@ -976,6 +981,7 @@ fn rdp_session_config(name: &str) -> nyaterm_remote_desktop::RdpSessionConfig {
         display: Default::default(),
         clipboard: Default::default(),
         reconnect: Default::default(),
+        redirection: Default::default(),
     }
 }
 
@@ -1357,6 +1363,7 @@ fn session_state_owns_live_runtime_and_initializes_transient_state() {
     let otp_provider = test_otp_provider(test_dir.path());
     let mut sessions = SessionFeatureState::new(
         Arc::clone(&manager),
+        Default::default(),
         SshConnectionPool::default(),
         event_bridge,
         Arc::clone(&otp_provider),

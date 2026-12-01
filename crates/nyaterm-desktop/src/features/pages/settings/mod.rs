@@ -5,8 +5,9 @@ use gpui::{
 };
 
 use crate::theme::ThemePalette;
-use nyaterm_ui::radius_xl;
-use nyaterm_ui::{NyaSegmentedControl, NyaSwitch};
+use nyaterm_ui::{
+    NYA_FORM_CONTROL_HEIGHT_PX, NyaButton, NyaSegmentedControl, NyaSwitch, radius_xl,
+};
 
 use super::super::NyaTermApp;
 
@@ -44,41 +45,67 @@ pub(super) fn settings_form_section(
     desc: Option<Cow<'static, str>>,
     content: impl IntoElement,
 ) -> impl IntoElement {
+    settings_form_section_with_action(palette, title, desc, None, content)
+}
+
+pub(super) fn settings_form_section_with_action(
+    palette: ThemePalette,
+    title: Option<Cow<'static, str>>,
+    desc: Option<Cow<'static, str>>,
+    header_action: Option<gpui::AnyElement>,
+    content: impl IntoElement,
+) -> impl IntoElement {
+    let has_header = title.is_some() || desc.is_some() || header_action.is_some();
     div()
+        .flex_none()
         .rounded(radius_xl())
+        .border_1()
+        .border_color(rgba((palette.border << 8) | 0xb3))
         .bg(rgba((palette.surface << 8) | 0x99))
         .overflow_hidden()
-        .when(title.is_some() || desc.is_some(), |this| {
+        .when(has_header, |this| {
             this.child(
                 div()
                     .px_4()
                     .py_4()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when_some(title, |this, title| {
-                        this.child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight(600.))
-                                .text_color(rgb(palette.text))
-                                .child(title),
-                        )
-                    })
-                    .when_some(desc, |this, desc| {
-                        this.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(palette.text_dimmed))
-                                .child(desc),
-                        )
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .when_some(title, |this, title| {
+                                this.child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight(600.))
+                                        .text_color(rgb(palette.text))
+                                        .child(title),
+                                )
+                            })
+                            .when_some(desc, |this, desc| {
+                                this.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(palette.text_dimmed))
+                                        .child(desc),
+                                )
+                            }),
+                    )
+                    .when_some(header_action, |this, action| {
+                        this.child(div().flex_none().flex().items_center().child(action))
                     }),
             )
         })
         .child(div().px_4().py_4().flex().flex_col().gap_4().child(content))
 }
 
-/// Tauri SettingRow: label/desc left, control right.
+/// Labels and controls stay centered, including rows without a description.
 pub(super) fn settings_form_row(
     palette: ThemePalette,
     label: impl Into<SharedString>,
@@ -89,7 +116,8 @@ pub(super) fn settings_form_row(
     div()
         .flex()
         .flex_wrap()
-        .items_start()
+        .min_h(px(NYA_FORM_CONTROL_HEIGHT_PX))
+        .items_center()
         .justify_between()
         .gap_4()
         .child(
@@ -128,6 +156,17 @@ pub(super) fn settings_form_row(
                 .gap_2()
                 .child(control),
         )
+}
+
+/// Settings actions use the same height as neighboring inputs and selects.
+fn settings_button(
+    id: impl Into<String>,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> NyaButton {
+    NyaButton::new(id.into(), label)
+        .form_control()
+        .on_click(on_click)
 }
 
 /// Gives an input a definite width inside a content-sized settings row control slot.
@@ -224,6 +263,7 @@ mod tests {
         SettingsFeatureState::new(
             SettingsFeatureInit {
                 summary: AppSettingsSummary::default(),
+                system_appearance: Default::default(),
                 keyword_config: KeywordHighlightConfig::default(),
                 store_path: String::new(),
                 store_message: String::new(),

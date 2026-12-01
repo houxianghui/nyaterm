@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod copy_inventory;
 pub(crate) mod copy_progress;
 #[cfg(test)]
 mod copy_tests;
@@ -19,6 +20,7 @@ mod copy_tests;
 mod editor_save_tests;
 #[cfg(test)]
 mod normal_listing_tests;
+pub(crate) mod path_copy;
 mod revision;
 mod shell;
 #[cfg(test)]
@@ -157,6 +159,15 @@ impl std::fmt::Debug for RemoteFileService {
 }
 
 impl RemoteFileService {
+    #[cfg(test)]
+    pub(crate) fn with_test_sftp(sftp_service: SftpService) -> Self {
+        Self {
+            sftp_service,
+            selected: Arc::new(Mutex::new(Some(RemoteFileBackendKind::Sftp))),
+            ..Self::new(SshSessionConfig::default())
+        }
+    }
+
     pub fn with_sudo(
         config: SshSessionConfig,
         multiplex: SshMultiplexHandle,
@@ -468,6 +479,112 @@ impl RemoteFileService {
 
     fn shell(&self, kind: RemoteFileBackendKind) -> ShellRemote {
         ShellRemote::new(self.config.clone(), self.multiplex.clone(), kind)
+    }
+
+    pub(crate) fn encode_completion_suffix(&self, text: &str) -> anyhow::Result<Vec<u8>> {
+        crate::sftp::SftpPathCodec::from_ssh_config(&self.config)?.encode_path(text)
+    }
+
+    pub(crate) fn list_completion_directory(
+        &self,
+        path: &RemoteFilePath,
+        limits: crate::file_browser::completion::CompletionLimits,
+        control: SftpTransferControl,
+        deadline: std::time::Instant,
+    ) -> anyhow::Result<crate::file_browser::completion::CompletionListing> {
+        use crate::file_browser::completion::CompletionListing;
+        // Completion must not probe/select backends or persist preferences.
+        let kind = self
+            .selected_backend()
+            .ok_or_else(|| anyhow::anyhow!("file source unavailable"))?;
+        if kind == RemoteFileBackendKind::Sftp {
+            return self
+                .sftp_service
+                .list_completion_directory(path, limits, control, deadline);
+        }
+        self.require_display_path(path)?;
+        let command = match kind {
+            RemoteFileBackendKind::ScpEnhanced => format!(
+                "LC_ALL=C find {} -mindepth 1 -maxdepth 1 -printf '%f\\0%y\\0%s\\0%T@\\0%m\\0%u\\0%g\\0%p\\0'",
+                shell_quote_path(&path.display_path)
+            ),
+            RemoteFileBackendKind::ScpNormal => format!(
+                "LC_ALL=C ls -la -n {}",
+                shell_quote_path(&path.display_path)
+            ),
+            RemoteFileBackendKind::Sftp => unreachable!(),
+        };
+        let (mut output, mut complete) = self.shell(kind).exec_completion(
+            command,
+            limits.name_bytes,
+            Some(if kind == RemoteFileBackendKind::ScpEnhanced {
+                (0, limits.entries.saturating_mul(8))
+            } else {
+                (b'\n', limits.entries.saturating_add(1))
+            }),
+            control,
+            deadline,
+        )?;
+        if complete {
+            anyhow::ensure!(output.exit_status == Some(0), "directory unavailable");
+        }
+        if kind == RemoteFileBackendKind::ScpEnhanced && !complete {
+            let end = output
+                .stdout
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| **b == 0)
+                .enumerate()
+                .filter(|(n, _)| (n + 1) % 8 == 0)
+                .map(|(_, (i, _))| i + 1)
+                .last()
+                .unwrap_or(0);
+            output.stdout.truncate(end);
+        }
+        if kind == RemoteFileBackendKind::ScpNormal && !complete {
+            output.stdout.truncate(
+                output
+                    .stdout
+                    .iter()
+                    .rposition(|b| *b == b'\n')
+                    .map_or(0, |i| i + 1),
+            );
+        }
+        let mut entries = if kind == RemoteFileBackendKind::ScpEnhanced {
+            parse_enhanced_listing(path, &output.stdout)?
+        } else {
+            parse_normal_listing(path, &output.stdout)?
+        };
+        if entries.len() > limits.entries {
+            entries.truncate(limits.entries);
+            complete = false;
+        }
+        Ok(CompletionListing { entries, complete })
+    }
+
+    pub(crate) fn completion_target_is_directory(
+        &self,
+        path: &RemoteFilePath,
+        control: SftpTransferControl,
+        deadline: std::time::Instant,
+    ) -> anyhow::Result<bool> {
+        let kind = self
+            .selected_backend()
+            .ok_or_else(|| anyhow::anyhow!("file source unavailable"))?;
+        if kind == RemoteFileBackendKind::Sftp {
+            return self
+                .sftp_service
+                .completion_target_is_directory(path, control, deadline);
+        }
+        self.require_display_path(path)?;
+        let (output, _) = self.shell(kind).exec_completion(
+            format!("test -d {}", shell_quote_path(&path.display_path)),
+            1024,
+            None,
+            control,
+            deadline,
+        )?;
+        Ok(output.exit_status == Some(0))
     }
 
     /// Bounded SFTP-only enumeration; never probes a shell fallback or changes
@@ -792,12 +909,49 @@ impl RemoteFileService {
         }
     }
 
+    pub(crate) fn read_document_bytes(
+        &self,
+        path: &RemoteFilePath,
+        max_bytes: u64,
+    ) -> anyhow::Result<crate::text_document::ByteDocument> {
+        match self.backend()? {
+            RemoteFileBackendKind::Sftp => self.sftp()?.read_document_bytes(path, max_bytes),
+            kind => read_shell_document_bytes(&self.shell(kind), path, max_bytes),
+        }
+    }
+
     pub fn read_file_bytes(
         &self,
         path: impl AsRef<str>,
         max_bytes: u64,
     ) -> anyhow::Result<RemoteBinaryFile> {
         self.read_file_bytes_path(&RemoteFilePath::new(path.as_ref()), max_bytes)
+    }
+
+    pub fn read_chunk(
+        &self,
+        path: &str,
+        offset: u64,
+        length: u32,
+        cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> anyhow::Result<Vec<u8>> {
+        if self.backend()? != RemoteFileBackendKind::Sftp {
+            anyhow::bail!("Binary chunk access requires SFTP");
+        }
+        self.sftp()?.read_chunk(path, offset, length, cancelled)
+    }
+
+    pub fn write_chunk(
+        &self,
+        path: &str,
+        offset: u64,
+        bytes: Vec<u8>,
+        cancelled: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> anyhow::Result<()> {
+        if self.backend()? != RemoteFileBackendKind::Sftp {
+            anyhow::bail!("Binary chunk access requires SFTP");
+        }
+        self.sftp()?.write_chunk(path, offset, bytes, cancelled)
     }
 
     pub fn read_file_bytes_path(
@@ -874,21 +1028,29 @@ impl RemoteFileService {
         expected_revision: Option<&RemoteTextRevision>,
         force: bool,
     ) -> anyhow::Result<RemoteTextWriteResult> {
+        self.write_document_bytes(path, content.as_ref().as_bytes(), expected_revision, force)
+    }
+
+    pub(crate) fn write_document_bytes(
+        &self,
+        path: &RemoteFilePath,
+        content: &[u8],
+        expected_revision: Option<&RemoteTextRevision>,
+        force: bool,
+    ) -> anyhow::Result<RemoteTextWriteResult> {
         if !force && expected_revision.is_none() {
             anyhow::bail!("Remote text revision is required for a safe save");
         }
         let expected_revision = if force { None } else { expected_revision };
         match self.backend()? {
-            RemoteFileBackendKind::Sftp => self.sftp()?.write_text_document_path(
-                path,
-                content,
-                expected_revision.cloned(),
-                force,
-            ),
-            kind => write_shell_text_document(
+            RemoteFileBackendKind::Sftp => {
+                self.sftp()?
+                    .write_document_bytes(path, content, expected_revision.cloned(), force)
+            }
+            kind => write_shell_document_bytes(
                 &self.shell(kind),
                 path,
-                content.as_ref(),
+                content,
                 expected_revision,
                 force,
             ),
@@ -914,6 +1076,7 @@ impl RemoteFileService {
                     .exec_ok(format!("cat -- {}", shell_quote(&remote_path)), None)?;
                 crate::download_path::TransferDownload::write(download_root, &local_path, &bytes)?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path,
                     local_path,
                     bytes: bytes.len() as u64,
@@ -986,6 +1149,7 @@ impl RemoteFileService {
                     &options,
                 )?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path: remote_path.display_path,
                     local_path,
                     bytes,
@@ -1050,6 +1214,7 @@ impl RemoteFileService {
                 )?;
                 let Some(target) = target else {
                     return Ok(SftpTransferSummary {
+                        retained_backups: Vec::new(),
                         remote_path: remote_path.display_path,
                         local_path,
                         bytes: 0,
@@ -1067,6 +1232,7 @@ impl RemoteFileService {
                     options.transfer_options(),
                 )?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path: remote_path.display_path,
                     local_path: target,
                     bytes,
@@ -1074,6 +1240,60 @@ impl RemoteFileService {
                 })
             }
         }
+    }
+
+    /// Explicit SFTP upload; no shell fallback can weaken exclusive-creation semantics.
+    pub fn upload_sftp_file_with_overwrite_policy<F>(
+        &self,
+        local_path: impl Into<PathBuf>,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        anyhow::ensure!(
+            self.backend()? == RemoteFileBackendKind::Sftp,
+            "File upload requires an SFTP backend"
+        );
+        self.sftp()?.upload_file_with_overwrite_policy(
+            local_path,
+            remote_path,
+            control,
+            options,
+            overwrite,
+            progress,
+        )
+    }
+
+    /// Explicit SFTP upload; no shell fallback can weaken exclusive-creation semantics.
+    pub fn upload_sftp_source_with_overwrite_policy<F>(
+        &self,
+        source: crate::sftp::upload_source::SftpUploadSource,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        anyhow::ensure!(
+            self.backend()? == RemoteFileBackendKind::Sftp,
+            "File upload requires an SFTP backend"
+        );
+        self.sftp()?.upload_source_with_overwrite_policy(
+            source,
+            remote_path,
+            control,
+            options,
+            overwrite,
+            progress,
+        )
     }
 
     pub fn upload_file(
@@ -1094,6 +1314,7 @@ impl RemoteFileService {
                     |_| {},
                 )?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path,
                     local_path,
                     bytes,
@@ -1141,6 +1362,7 @@ impl RemoteFileService {
                     progress,
                 )?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path: remote_path.to_string(),
                     local_path,
                     bytes,
@@ -1190,6 +1412,7 @@ impl RemoteFileService {
                     progress,
                 )?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path: remote_path.display_path.to_string(),
                     local_path,
                     bytes,
@@ -1252,6 +1475,7 @@ impl RemoteFileService {
                     return Err(error);
                 }
                 let summary = SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path: remote_path.display_path.clone(),
                     local_path,
                     bytes: byte_count,
@@ -1303,6 +1527,7 @@ impl RemoteFileService {
                 )?;
                 let Some(target) = target else {
                     return Ok(SftpTransferSummary {
+                        retained_backups: Vec::new(),
                         remote_path,
                         local_path,
                         bytes: 0,
@@ -1319,6 +1544,7 @@ impl RemoteFileService {
                     progress,
                 )?;
                 Ok(SftpTransferSummary {
+                    retained_backups: Vec::new(),
                     remote_path: target,
                     local_path,
                     bytes,
@@ -1340,6 +1566,10 @@ pub enum FileTransferEndpoint {
         service: Arc<RemoteFileService>,
         path: RemoteFilePath,
     },
+    Ftp {
+        service: Arc<crate::ftp::FtpFileService>,
+        path: RemoteFilePath,
+    },
 }
 
 #[derive(Clone)]
@@ -1352,6 +1582,7 @@ pub struct FileCopyRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileCopySummary {
+    pub retained_backups: Vec<String>,
     pub bytes: u64,
     pub used_local_staging: bool,
     pub destination_path: String,
@@ -1375,6 +1606,11 @@ impl FileCopyRequest {
         {
             return crate::adb::copy::execute(self, progress).map_err(crate::adb::file_error);
         }
+        if matches!(self.source, FileTransferEndpoint::Ftp { .. })
+            || matches!(self.destination, FileTransferEndpoint::Ftp { .. })
+        {
+            return path_copy::execute(self, progress);
+        }
         let browser_endpoint = |endpoint: &FileTransferEndpoint| match endpoint {
             FileTransferEndpoint::Local(path) => (
                 crate::file_browser::FileBrowserService::local(),
@@ -1386,6 +1622,10 @@ impl FileCopyRequest {
             ),
             FileTransferEndpoint::Adb { service, path } => (
                 crate::file_browser::FileBrowserService::Adb(service.clone()),
+                path.clone(),
+            ),
+            FileTransferEndpoint::Ftp { service, path } => (
+                crate::file_browser::FileBrowserService::Ftp(service.clone()),
                 path.clone(),
             ),
         };
@@ -1436,6 +1676,9 @@ impl FileCopyRequest {
             (FileTransferEndpoint::Adb { .. }, _) | (_, FileTransferEndpoint::Adb { .. }) => {
                 unreachable!("Android copies use the isolated copy adapter")
             }
+            (FileTransferEndpoint::Ftp { .. }, _) | (_, FileTransferEndpoint::Ftp { .. }) => {
+                unreachable!("FTP copies use the shared copy adapter")
+            }
             (FileTransferEndpoint::Local(source), FileTransferEndpoint::Local(destination)) => {
                 let Some(destination) = resolve_copy_local_target(
                     &source,
@@ -1445,6 +1688,7 @@ impl FileCopyRequest {
                 )?
                 else {
                     return Ok(FileCopySummary {
+                        retained_backups: Vec::new(),
                         bytes: 0,
                         used_local_staging: false,
                         destination_path: destination.to_string_lossy().into_owned(),
@@ -1453,6 +1697,7 @@ impl FileCopyRequest {
                 };
                 control.wait_if_paused_blocking()?;
                 Ok(FileCopySummary {
+                    retained_backups: Vec::new(),
                     bytes: copy_local_path(
                         &source,
                         &destination,
@@ -1479,6 +1724,7 @@ impl FileCopyRequest {
                 )?
                 else {
                     return Ok(FileCopySummary {
+                        retained_backups: Vec::new(),
                         bytes: 0,
                         used_local_staging: false,
                         destination_path: path.display_path,
@@ -1509,6 +1755,7 @@ impl FileCopyRequest {
                         .bytes
                 };
                 Ok(FileCopySummary {
+                    retained_backups: Vec::new(),
                     bytes,
                     used_local_staging: false,
                     destination_path: path.display_path,
@@ -1530,6 +1777,7 @@ impl FileCopyRequest {
                     },
                 )?;
                 Ok(FileCopySummary {
+                    retained_backups: Vec::new(),
                     bytes: summary.bytes,
                     used_local_staging: false,
                     destination_path: summary.local_path.to_string_lossy().into_owned(),
@@ -1558,6 +1806,7 @@ impl FileCopyRequest {
                 )?
                 else {
                     return Ok(FileCopySummary {
+                        retained_backups: Vec::new(),
                         bytes: 0,
                         used_local_staging: false,
                         destination_path: destination_path.display_path,
@@ -1576,6 +1825,7 @@ impl FileCopyRequest {
                         progress.clone(),
                     )?;
                     return Ok(FileCopySummary {
+                        retained_backups: Vec::new(),
                         bytes,
                         used_local_staging: false,
                         destination_path: destination_path.display_path,
@@ -1619,6 +1869,7 @@ impl FileCopyRequest {
                         .bytes
                 };
                 Ok(FileCopySummary {
+                    retained_backups: Vec::new(),
                     bytes: downloaded.bytes.min(uploaded_bytes),
                     used_local_staging: true,
                     destination_path: destination_path.display_path,
@@ -2452,6 +2703,24 @@ fn read_shell_text_document(
     path: &RemoteFilePath,
     max_bytes: u64,
 ) -> anyhow::Result<RemoteTextDocument> {
+    let file = read_shell_document_bytes(shell, path, max_bytes)?;
+    anyhow::ensure!(
+        !file.bytes.contains(&0),
+        "Binary files are not supported by the built-in editor"
+    );
+    Ok(RemoteTextDocument {
+        path: file.path,
+        content: String::from_utf8(file.bytes)
+            .map_err(|_| anyhow::anyhow!("Only UTF-8 text files are supported"))?,
+        revision: file.revision,
+    })
+}
+
+fn read_shell_document_bytes(
+    shell: &ShellRemote,
+    path: &RemoteFilePath,
+    max_bytes: u64,
+) -> anyhow::Result<crate::text_document::ByteDocument> {
     let before = shell_properties(shell, path)?;
     if before.is_directory() {
         anyhow::bail!("Directories cannot be opened as text");
@@ -2464,9 +2733,6 @@ fn read_shell_text_document(
     if bytes.len() as u64 > max_bytes {
         anyhow::bail!("File is too large to open as text");
     }
-    if bytes.contains(&0) {
-        anyhow::bail!("Binary files are not supported by the built-in editor");
-    }
     let after = shell_properties(shell, path)?;
     let after_metadata = shell_text_metadata(&after);
     if !metadata_is_stable(&before_metadata, &after_metadata)
@@ -2474,20 +2740,18 @@ fn read_shell_text_document(
     {
         anyhow::bail!("Remote file changed while it was being read");
     }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| anyhow::anyhow!("Only UTF-8 text files are supported"))?;
-    let revision = RemoteTextRevision::from_bytes(content.as_bytes(), after_metadata);
-    Ok(RemoteTextDocument {
+    let revision = RemoteTextRevision::from_bytes(&bytes, after_metadata);
+    Ok(crate::text_document::ByteDocument {
         path: path.display_path.clone(),
-        content,
+        bytes,
         revision,
     })
 }
 
-fn write_shell_text_document(
+fn write_shell_document_bytes(
     shell: &ShellRemote,
     path: &RemoteFilePath,
-    content: &str,
+    content: &[u8],
     expected_revision: Option<&RemoteTextRevision>,
     force: bool,
 ) -> anyhow::Result<RemoteTextWriteResult> {
@@ -2510,7 +2774,7 @@ fn write_shell_text_document(
         shell_quote(&temporary),
         content.len()
     );
-    if let Err(error) = shell.exec_ok(write_temporary, Some(content.as_bytes().to_vec())) {
+    if let Err(error) = shell.exec_ok(write_temporary, Some(content.to_vec())) {
         cleanup_temporary();
         return Err(error);
     }
@@ -2527,7 +2791,7 @@ fn write_shell_text_document(
             cleanup_temporary();
             return Ok(RemoteTextWriteResult::Conflict);
         }
-        let current = match read_shell_text_document(shell, path, expected.metadata.size) {
+        let current = match read_shell_document_bytes(shell, path, expected.metadata.size) {
             Ok(current) => current,
             Err(error) => {
                 cleanup_temporary();
@@ -2572,7 +2836,7 @@ fn write_shell_text_document(
         anyhow::bail!("Remote text save verification failed");
     }
     Ok(RemoteTextWriteResult::Saved {
-        revision: RemoteTextRevision::from_bytes(content.as_bytes(), metadata),
+        revision: RemoteTextRevision::from_bytes(content, metadata),
     })
 }
 

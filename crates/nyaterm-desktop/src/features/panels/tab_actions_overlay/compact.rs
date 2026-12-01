@@ -222,7 +222,6 @@ impl NyaTermApp {
         let lock_session_id = tab_root_id.clone();
         let explain_session_id = session_id.clone();
         let analyze_session_id = session_id.clone();
-        let secure_attention_session_id = session_id.clone();
         let submenu_panel = active_submenu
             .filter(|submenu| policy.supports_submenu(*submenu))
             .map(|submenu| {
@@ -404,6 +403,7 @@ impl NyaTermApp {
             }
             div()
                 .id(SharedString::from("tab-actions-submenu"))
+                .debug_selector(|| "tab-actions-submenu".into())
                 .w(px(submenu_width))
                 .rounded(radius_md())
                 .border_1()
@@ -413,6 +413,7 @@ impl NyaTermApp {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(panel)
                 .into_any_element()
@@ -465,6 +466,7 @@ impl NyaTermApp {
                     .left(px(menu_x))
                     .top(px(menu_y))
                     .w(px(TAB_ACTIONS_MENU_WIDTH))
+                    .p_1()
                     .rounded(radius_md())
                     .border_1()
                     .border_color(rgb(palette.border))
@@ -475,11 +477,17 @@ impl NyaTermApp {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .max_h(px(menu_visible_height))
+                            .max_h(px((menu_visible_height - 8.).max(0.)))
                             .overflow_y_scrollbar()
-                            .p_1()
                             .flex()
                             .flex_col()
+                            // Keep the shell's padding outside this hitbox so crossing
+                            // the gutter toward a submenu does not close it.
+                            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                if this.session.dialog_clear_tab_actions_submenu() {
+                                    cx.notify();
+                                }
+                            }))
                             .child(tab_actions_submenu_host(
                                 "tab-actions-color-submenu",
                                 tab_actions_submenu_item(
@@ -723,27 +731,6 @@ impl NyaTermApp {
                                         },
                                     ),
                                     ai_submenu,
-                                ))
-                            })
-                            .when(support.rdp_secure_attention, |this| {
-                                this.child(tab_menu_item_enabled(
-                                    palette,
-                                    "tab-ctx-rdp-secure-attention",
-                                    t!("remoteDesktop.secureAttention"),
-                                    availability.rdp_secure_attention,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.select_session(
-                                            secure_attention_session_id.clone(),
-                                            cx,
-                                        );
-                                        this.close_tab_actions(cx);
-                                        if this
-                                            .send_rdp_secure_attention(&secure_attention_session_id)
-                                        {
-                                            this.mark_user_activity();
-                                        }
-                                        cx.notify();
-                                    }),
                                 ))
                             })
                             .when(show_session_group, |this| {
@@ -991,6 +978,7 @@ where
     let icon_color = rgb(palette.text_muted);
     div()
         .id(SharedString::from(id))
+        .debug_selector(move || id.to_string())
         .h(px(28.))
         .flex_none()
         .px_2()
@@ -1005,6 +993,7 @@ where
         .when(enabled, |this| {
             this.cursor_pointer()
                 .hover(|this| this.bg(rgb(palette.hover)))
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .on_hover(on_hover)
                 .on_click(on_click)
         })

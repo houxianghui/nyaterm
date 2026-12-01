@@ -6,12 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, StyleRefinement, Styled as _, Subscription, Window, div, px, rems, rgb,
+    AnyElement, App, AppContext as _, Context, Entity, HighlightStyle, InteractiveElement as _,
+    IntoElement, ParentElement as _, StyleRefinement, Styled as _, Subscription, Window, div, px,
+    rems, rgb,
 };
 use gpui_base::text::{CodeBlock, SelectionFormat, TextView, TextViewState, TextViewStyle};
 use gpui_base::{ElementExt as _, TextSelection};
 
+use crate::markdown::NyaMarkdownImagePolicy;
 use crate::theme::ThemePalette;
 
 mod code;
@@ -29,6 +31,10 @@ pub enum NyaTextFormat {
     Code,
 }
 
+/// Custom per-code-block chrome; rendered in place of the language label.
+pub type NyaCodeBlockActions =
+    Arc<dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync>;
+
 /// An explicitly owned renderer survives virtual-list unmounts.
 #[derive(Clone)]
 pub struct NyaTextState {
@@ -39,6 +45,8 @@ pub struct NyaTextState {
     painted: Rc<Cell<bool>>,
     copy_valid: Rc<Cell<bool>>,
     code_highlighter: Rc<RefCell<CodeHighlightCache>>,
+    code_block_actions: Rc<RefCell<Option<NyaCodeBlockActions>>>,
+    image_policy: Rc<Cell<NyaMarkdownImagePolicy>>,
     retained_selection: Rc<RefCell<Option<selection::RetainedRange>>>,
     applied_selection: Rc<RefCell<Option<selection::AppliedRange>>>,
 }
@@ -60,9 +68,16 @@ impl NyaTextState {
             painted: Rc::default(),
             copy_valid: Rc::new(Cell::new(true)),
             code_highlighter: Rc::new(RefCell::new(CodeHighlightCache::default())),
+            code_block_actions: Rc::default(),
+            image_policy: Rc::default(),
             retained_selection: Rc::default(),
             applied_selection: Rc::default(),
         }
+    }
+
+    /// Compares with the requested source, even while parsing is in flight.
+    pub fn matches_source(&self, source: &str) -> bool {
+        document_content(self.format, &self.requested_document.borrow()) == source
     }
 
     pub fn set_text(&self, source: &str, cx: &mut App) {
@@ -225,6 +240,14 @@ impl NyaTextState {
         }
     }
 
+    pub(crate) fn set_code_block_actions(&self, actions: NyaCodeBlockActions) {
+        *self.code_block_actions.borrow_mut() = Some(actions);
+    }
+
+    pub(crate) fn set_image_policy(&self, policy: NyaMarkdownImagePolicy) {
+        self.image_policy.set(policy);
+    }
+
     pub(crate) fn set_code_highlights(&self, highlights: NyaCodeHighlights) {
         let mut cache = self.code_highlighter.borrow_mut();
         if Arc::ptr_eq(&cache.highlights, &highlights) || cache.highlights == highlights {
@@ -236,10 +259,17 @@ impl NyaTextState {
     }
 
     pub(crate) fn view(&self) -> TextView {
-        TextView::new(&self.inner)
+        let view = TextView::new(&self.inner)
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
-            .shared_code_block_highlighter(self.code_highlighter.borrow().highlighter.clone())
+            .shared_code_block_highlighter(self.code_highlighter.borrow().highlighter.clone());
+        let view = self.image_policy.get().apply(view);
+        match self.code_block_actions.borrow().clone() {
+            Some(actions) => {
+                view.code_block_actions(move |block, window, cx| actions(block, window, cx))
+            }
+            None => view,
+        }
     }
 }
 
@@ -295,6 +325,11 @@ impl NyaTextStyle {
                 .with_selection(rgb(palette.terminal_selection).into())
                 .with_border(rgb(palette.border).into())
                 .with_code_background(rgb(palette.bg).into())
+                // The default style starts from the light palette, whose inline
+                // code keeps its own light background. Without one, inline code
+                // falls back to the code background above, like code blocks.
+                .with_inline_code(HighlightStyle::default())
+                .with_dark(palette.is_dark())
                 .with_paragraph_gap(rems(if answer { 0.5 } else { 0.25 }))
                 .with_heading(move |level| {
                     let size = text_size - 12.
@@ -318,6 +353,41 @@ impl NyaTextStyle {
                 }),
             true,
         )
+    }
+
+    /// Read-only document previews share typography without inheriting AI actions.
+    pub fn document_preview(palette: ThemePalette) -> Self {
+        let mut style = Self::transcript(palette, false).foreground(palette.text);
+        let mut code = StyleRefinement::default()
+            .p_2()
+            .font_family(crate::presentation::gpui_code_font_family())
+            .text_size(px(11.))
+            .line_height(px(16.))
+            .max_h(px(256.));
+        code.overflow.y = Some(gpui::Overflow::Scroll);
+        style.0 = style.0.with_code_block(code);
+        style
+    }
+
+    /// Notes reserve a header lane for code actions. The document scrolls as a
+    /// whole so code can never slide underneath the pinned action controls.
+    pub fn note_preview(palette: ThemePalette) -> Self {
+        let mut style = Self::document_preview(palette);
+        style.0 = style
+            .0
+            .with_code_background(rgb(palette.surface).into())
+            .with_code_block(
+                StyleRefinement::default()
+                    .px(px(12.))
+                    .pt(px(38.))
+                    .pb(px(10.))
+                    .rounded(px(6.))
+                    .border_0()
+                    .font_family(crate::presentation::gpui_code_font_family())
+                    .text_size(px(13.))
+                    .line_height(px(20.)),
+            );
+        style
     }
 
     pub fn foreground(mut self, color: u32) -> Self {

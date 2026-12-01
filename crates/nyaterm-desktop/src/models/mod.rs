@@ -2,8 +2,9 @@
 //! Domain models live in `nyaterm-core`.
 
 mod chrome;
-mod connections;
+pub(crate) mod connections;
 pub(crate) mod event_wake;
+pub(crate) mod file_encoding;
 mod layout_state;
 mod navigation;
 mod network;

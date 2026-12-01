@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use nyaterm_core::models::networktools::NetworkToolsSettings;
 use nyaterm_core::{
     AiSettings, AssetMetadata, ConnectionType, CredentialCrypto, CredentialCryptoError, Group,
     KeywordHighlightConfig, KeywordHighlightImportResult, KeywordHighlightRule,
@@ -88,6 +89,7 @@ const LEGACY_TEXT_KNOWN_HOSTS: &str = "known_hosts";
 const SETTINGS_DEFAULT: &str = "settings/default";
 const SETTINGS_AI_FIELD: &str = "ai";
 const SETTINGS_TRANSLATION_FIELD: &str = "translation";
+const SETTINGS_NETWORKTOOLS_FIELD: &str = "networktools";
 const SETTINGS_AI_HISTORY: &str = "settings/doc/ai-history";
 const SETTINGS_AI_AUDIT: &str = "settings/doc/ai-audit";
 const SETTINGS_TUNNEL_GROUPS: &str = "settings/doc/tunnel-groups";
@@ -132,6 +134,8 @@ const PROXY_SECRET_PREFIX: &str = "nyaterm-proxy-secret-v4:";
 
 #[derive(Debug, Error)]
 pub enum StorageError {
+    #[error(transparent)]
+    CredentialResolution(#[from] nyaterm_core::models::credentials::CredentialResolveError),
     #[error("database is missing: {0}")]
     MissingDatabase(PathBuf),
     #[error("database is empty: {0}")]
@@ -221,6 +225,7 @@ pub struct ConnectionStore {
     db_path: PathBuf,
     portable_key_path: Option<PathBuf>,
     completion_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) credential_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
     history_retention: std::sync::Mutex<history_retention::RetentionState>,
     repaired_on_open: bool,
 }
@@ -268,6 +273,7 @@ impl ConnectionStore {
             db_path,
             portable_key_path,
             completion_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            credential_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             history_retention: std::sync::Mutex::new(history_retention::RetentionState::default()),
             repaired_on_open: false,
         };
@@ -1124,6 +1130,42 @@ impl ConnectionStore {
         Ok(merged)
     }
 
+    pub fn load_networktools_settings(&self) -> Result<NetworkToolsSettings, StorageError> {
+        let value = self.load_settings_value()?;
+        let settings = value
+            .get(SETTINGS_NETWORKTOOLS_FIELD)
+            .cloned()
+            .map(serde_json::from_value::<NetworkToolsSettings>)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(settings)
+    }
+
+    /// Merge only the known `networktools` fields, leaving unknown keys inside
+    /// the subtree (and every other settings key) untouched.
+    pub fn save_networktools_settings(
+        &self,
+        next: NetworkToolsSettings,
+    ) -> Result<NetworkToolsSettings, StorageError> {
+        next.validate()
+            .map_err(|error| StorageError::InvalidData(error.to_string()))?;
+        let mut value = self.load_settings_value()?;
+        let object = value.as_object_mut().ok_or_else(|| {
+            StorageError::InvalidData("settings document must be an object".into())
+        })?;
+        let subtree = object
+            .entry(SETTINGS_NETWORKTOOLS_FIELD)
+            .or_insert_with(|| serde_json::json!({}));
+        if !subtree.is_object() || subtree.get("tftp").is_some_and(|tftp| !tftp.is_object()) {
+            return Err(StorageError::InvalidData(
+                "unsupported networktools settings format".into(),
+            ));
+        }
+        merge_json_objects(subtree, serde_json::to_value(&next)?);
+        self.save_settings_value(&value)?;
+        Ok(next)
+    }
+
     pub fn load_keyword_highlights(&self) -> Result<KeywordHighlightConfig, StorageError> {
         let value = self.load_settings_value()?;
         let rules = json_path(&value, &["terminal", "keyword_highlights"])
@@ -1280,6 +1322,17 @@ impl ConnectionStore {
             nyaterm_core::ai::provider_settings::custom_header_pairs(credential).map_err(
                 |error| StorageError::InvalidData(format!("AI provider {}: {error}", index + 1)),
             )?;
+        }
+        let mut agent_ids = std::collections::HashSet::new();
+        for profile in merged.external_agents.iter().flatten() {
+            profile
+                .validate()
+                .map_err(|message| StorageError::InvalidData(message.into()))?;
+            if !agent_ids.insert(&profile.id) {
+                return Err(StorageError::InvalidData(
+                    "Duplicate Agent profile identity".into(),
+                ));
+            }
         }
         let encrypted = self.encrypt_ai_settings(merged.clone())?;
         let mut value = self.load_settings_value()?;
@@ -1531,6 +1584,12 @@ impl ConnectionStore {
         &self,
         connections: &[SavedConnection],
     ) -> Result<Vec<PreparedConnectionForStorage>, StorageError> {
+        for connection in connections {
+            if let ConnectionType::Mosh { mosh, .. } = &connection.config {
+                mosh.validate()
+                    .map_err(|error| StorageError::InvalidData(error.into()))?;
+            }
+        }
         let crypto = self.credential_crypto()?;
         let master_key_token = if connections
             .iter()
@@ -1640,6 +1699,16 @@ impl ConnectionStore {
         let crypto = self.credential_crypto()?;
         let master_key_token = self.load_master_key_token()?;
         let master_key_token = master_key_token.as_deref();
+        for profile in settings.external_agents.iter_mut().flatten() {
+            for variable in &mut profile.environment {
+                variable.value = decrypt_optional_secret(
+                    &crypto,
+                    master_key_token,
+                    &Some(variable.value.clone()),
+                )?
+                .unwrap_or_default();
+            }
+        }
         settings.proxy.password =
             decrypt_optional_secret(&crypto, master_key_token, &settings.proxy.password)?;
         for profile in &mut settings.provider_profiles {
@@ -1792,6 +1861,13 @@ fn encrypt_ai_settings_secrets(
     crypto: &CredentialCrypto,
     master_key_token: Option<&str>,
 ) -> Result<(), StorageError> {
+    for profile in settings.external_agents.iter_mut().flatten() {
+        for variable in &mut profile.environment {
+            variable.value =
+                encrypt_optional_secret(crypto, master_key_token, &Some(variable.value.clone()))?
+                    .unwrap_or_default();
+        }
+    }
     settings.proxy.password =
         encrypt_optional_secret(crypto, master_key_token, &settings.proxy.password)?;
     for profile in &mut settings.provider_profiles {
@@ -2069,6 +2145,17 @@ fn save_connection_with_clean_indexes_checked_in_txn(
     // Canonicalize legacy fields before every write so input-only aliases are
     // never silently discarded by unrelated updates.
     migrate_legacy_ssh_agent_settings(&mut connection);
+    if let ConnectionType::Ssh {
+        auth_agent_policy, ..
+    }
+    | ConnectionType::Mosh {
+        auth_agent_policy, ..
+    } = &connection.config
+    {
+        auth_agent_policy.validate().map_err(|error| {
+            StorageError::InvalidData(format!("invalid SSH Agent login policy: {error:?}"))
+        })?;
+    }
     if validate_agent
         && let ConnectionType::Ssh {
             agent_forwarding_config: Some(config),
@@ -2415,6 +2502,9 @@ fn default_settings_value() -> serde_json::Value {
         },
         "appearance": {
             "theme": "github-dark",
+            "theme_mode": "manual",
+            "light_theme": "github-light",
+            "dark_theme": "github-dark",
             "font_family": "JetBrains Mono",
             "font_size": 16.0
         },
@@ -2498,6 +2588,26 @@ fn set_nested_json_value(
     }
     if let Some(key) = path.last() {
         current[*key] = new_value;
+    }
+}
+
+/// Recursively overlay `source` onto `target`. Known fields from the typed
+/// settings replace their values; keys the current build does not know about
+/// survive so a newer build's data is never silently discarded.
+fn merge_json_objects(target: &mut serde_json::Value, source: serde_json::Value) {
+    let (serde_json::Value::Object(target), serde_json::Value::Object(source)) = (target, source)
+    else {
+        return;
+    };
+    for (key, value) in source {
+        match (target.get_mut(&key), value) {
+            (Some(existing), value) if existing.is_object() && value.is_object() => {
+                merge_json_objects(existing, value);
+            }
+            (_, value) => {
+                target.insert(key, value);
+            }
+        }
     }
 }
 

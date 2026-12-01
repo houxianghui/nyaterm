@@ -50,6 +50,12 @@ impl ConnectionEditorValidationError {
                     ),
                 );
             }
+            Self::SshAgentAuthPolicy => {
+                return location(
+                    ConnectionEditorSection::Basic,
+                    ConnectionEditorFocusTarget::Select(ConnectionEditorSelect::Authentication),
+                );
+            }
             Self::SshAgentEndpoint(_) => {
                 let target = match editor.agent_endpoint {
                     nyaterm_core::SshAgentEndpoint::Environment { .. } => {
@@ -113,13 +119,60 @@ impl ConnectionEditorValidationError {
                     }),
                 };
             }
+            Self::FtpAuthModeUnsupported => {
+                return location(
+                    ConnectionEditorSection::Basic,
+                    ConnectionEditorFocusTarget::Select(ConnectionEditorSelect::Authentication),
+                );
+            }
+            Self::FtpPassiveModeInvalid => {
+                return location(
+                    ConnectionEditorSection::Advanced,
+                    ConnectionEditorFocusTarget::Select(ConnectionEditorSelect::FtpPassiveMode),
+                );
+            }
+            Self::FtpFilenameEncodingInvalid => {
+                return location(
+                    ConnectionEditorSection::Charset,
+                    ConnectionEditorFocusTarget::Select(
+                        ConnectionEditorSelect::FtpFilenameEncoding,
+                    ),
+                );
+            }
+            Self::FtpSecurityModeInvalid => {
+                return location(
+                    ConnectionEditorSection::Advanced,
+                    ConnectionEditorFocusTarget::Select(ConnectionEditorSelect::FtpSecurityMode),
+                );
+            }
+            Self::FtpTlsVersionInvalid => {
+                return location(
+                    ConnectionEditorSection::Advanced,
+                    ConnectionEditorFocusTarget::Select(ConnectionEditorSelect::FtpTlsVersion),
+                );
+            }
+            Self::FtpConnectTimeoutInvalid => {
+                return location(
+                    ConnectionEditorSection::Advanced,
+                    ConnectionEditorFocusTarget::Field(ConnectionEditorField::FtpConnectTimeout),
+                );
+            }
             _ => {}
         }
         let field = match self {
+            ConnectionEditorValidationError::MoshInvalid(_) => {
+                ConnectionEditorField::MoshServerPath
+            }
             ConnectionEditorValidationError::AndroidDeviceRequired
             | ConnectionEditorValidationError::AndroidHostInvalid
             | ConnectionEditorValidationError::HostRequired
             | ConnectionEditorValidationError::RdpMstscHostInvalid => ConnectionEditorField::Host,
+            ConnectionEditorValidationError::SpiceInvalid(reason) => match *reason {
+                "ports" => ConnectionEditorField::SpiceTcpPort,
+                "reconnect" => ConnectionEditorField::SpiceReconnectAttempts,
+                "identity" => ConnectionEditorField::Host,
+                _ => ConnectionEditorField::SpiceCaPem,
+            },
             ConnectionEditorValidationError::PortInvalid => ConnectionEditorField::Port,
             ConnectionEditorValidationError::UsernameRequired
             | ConnectionEditorValidationError::MissingAccount => ConnectionEditorField::Username,
@@ -161,9 +214,16 @@ impl ConnectionEditorValidationError {
             | ConnectionEditorValidationError::RdpRelayUnsupported
             | ConnectionEditorValidationError::AndroidSettings(_)
             | ConnectionEditorValidationError::RdpMstscRelayUnsupported
+            | ConnectionEditorValidationError::SshAgentAuthPolicy
             | ConnectionEditorValidationError::SshAgentEndpoint(_)
             | ConnectionEditorValidationError::SshAgentForwarding { .. }
-            | ConnectionEditorValidationError::SshAlgorithms(_) => {
+            | ConnectionEditorValidationError::SshAlgorithms(_)
+            | ConnectionEditorValidationError::FtpAuthModeUnsupported
+            | ConnectionEditorValidationError::FtpPassiveModeInvalid
+            | ConnectionEditorValidationError::FtpFilenameEncodingInvalid
+            | ConnectionEditorValidationError::FtpSecurityModeInvalid
+            | ConnectionEditorValidationError::FtpTlsVersionInvalid
+            | ConnectionEditorValidationError::FtpConnectTimeoutInvalid => {
                 unreachable!("specialized validation locations handled above")
             }
         };
@@ -174,7 +234,7 @@ impl ConnectionEditorValidationError {
             ConnectionEditorField::Username
                 if matches!(
                     editor.kind,
-                    ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                    ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
                 ) && editor.username_source
                     == nyaterm_core::ConnectionUsernameSource::Account
                     && editor.account_id.is_some() =>
@@ -184,7 +244,7 @@ impl ConnectionEditorValidationError {
             _ if matches!(self, Self::MissingAccount) => ConnectionEditorFocusTarget::Select(
                 if matches!(
                     editor.kind,
-                    ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                    ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
                 ) {
                     ConnectionEditorSelect::Account
                 } else {

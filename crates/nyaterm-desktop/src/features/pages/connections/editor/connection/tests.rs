@@ -143,6 +143,47 @@ fn draw_editor(app: &Entity<NyaTermApp>, vcx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn connection_type_layout_clicks_reordered_tabs_and_keeps_narrow_selection(
+    cx: &mut TestAppContext,
+) {
+    let test_dir = TestConfigDir::new("nyaterm-connection-type-layout-view");
+    let (app, vcx) = hosted_editor(cx, test_dir.path(), 900., 680., 12.);
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            for kind in ConnectionKindTab::ALL {
+                if !matches!(kind, ConnectionKindTab::Ftp | ConnectionKindTab::Local) {
+                    app.settings.set_connection_type_visible(kind, false);
+                }
+            }
+            while app
+                .settings
+                .move_connection_type(ConnectionKindTab::Ftp, false)
+            {}
+            app.set_connection_editor_kind(ConnectionKindTab::Local, cx);
+        });
+    });
+    draw_editor(&app, vcx);
+    let tabs = vcx.debug_bounds("connection-editor-protocols").unwrap();
+    vcx.simulate_click(
+        point(tabs.left() + tabs.size.width / 4., tabs.top() + px(16.)),
+        Modifiers::default(),
+    );
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert_eq!(
+                app.connection_state.active_editor_draft().unwrap().kind,
+                ConnectionKindTab::Ftp
+            );
+            // Render the same draft through the narrow path and observe the shared selection.
+            let draft = app.connection_state.active_editor_draft().unwrap();
+            let _ = app.connection_editor_panel(draft, (640., 680.), cx);
+            let select = app.selects.field(&"connection-editor-kind".into()).unwrap();
+            assert_eq!(select.read(cx).selected_value(), Some("ftp"));
+        });
+    });
+}
+
+#[gpui::test]
 fn telnet_network_page_and_select_focus_work_in_raw_tcp_mode(cx: &mut TestAppContext) {
     use crate::models::ConnectionEditorSection;
     let test_dir = TestConfigDir::new("nyaterm-telnet-network-editor");
@@ -271,11 +312,8 @@ fn ssh_algorithm_lists_keep_rows_full_height_and_scroll_inside_the_viewport() {
         });
         draw_editor(&app, vcx);
         let after = vcx.debug_bounds("connection-ssh-algorithm-row-0").unwrap();
-        if tab == ConnectionEditorSshAlgorithmTab::Macs {
-            assert_eq!(after.top(), first.top(), "short lists should not scroll");
-        } else {
-            assert!(after.top() < first.top(), "{tab:?} must scroll its content");
-        }
+        // Including the explicit GM options, every catalog exceeds this viewport.
+        assert!(after.top() < first.top(), "{tab:?} must scroll its content");
         assert_eq!(
             vcx.debug_bounds("connection-ssh-algorithm-viewport")
                 .unwrap(),
@@ -291,7 +329,7 @@ fn protocol_selectors(kind: ConnectionKindTab) -> (&'static str, &'static str) {
             "connection-editor-adb-section",
             "connection-editor-adb-advanced",
         ),
-        ConnectionKindTab::Ssh => (
+        ConnectionKindTab::Mosh | ConnectionKindTab::Ssh => (
             "connection-editor-ssh-section",
             "connection-editor-ssh-advanced",
         ),
@@ -311,9 +349,17 @@ fn protocol_selectors(kind: ConnectionKindTab) -> (&'static str, &'static str) {
             "connection-editor-rdp-section",
             "connection-editor-rdp-advanced",
         ),
+        ConnectionKindTab::Spice => (
+            "connection-editor-spice-section",
+            "connection-editor-spice-security",
+        ),
         ConnectionKindTab::Vnc => (
             "connection-editor-vnc-section",
             "connection-editor-vnc-advanced",
+        ),
+        ConnectionKindTab::Ftp => (
+            "connection-editor-ftp-section",
+            "connection-editor-ftp-filename-encoding",
         ),
     }
 }
@@ -332,6 +378,7 @@ fn group(id: &str, name: &str, parent_id: Option<&str>, sort_order: i32) -> Grou
 
 fn editor(group_id: Option<&str>, pending_group_name: Option<&str>) -> ConnectionEditorState {
     ConnectionEditorState {
+        mosh: Default::default(),
         defaults_mode: false,
         android_usb: false,
         android_screen: Default::default(),
@@ -353,10 +400,20 @@ fn editor(group_id: Option<&str>, pending_group_name: Option<&str>) -> Connectio
         username: String::new(),
         domain: String::new(),
         auth_mode: "password".to_string(),
+        ftp_initial_directory: String::new(),
+        ftp_local_initial_directory: String::new(),
+        ftp_passive_mode: "auto".to_string(),
+        ftp_filename_encoding_mode: "auto".to_string(),
+        ftp_filename_encoding: "UTF-8".to_string(),
+        ftp_ascii_mode: false,
+        ftp_security_mode: "none".to_string(),
+        ftp_tls_version: "auto".to_string(),
+        ftp_connect_timeout_ms: "15000".to_string(),
         rdp_backend: "builtin".to_string(),
         rdp_security: Default::default(),
         rdp_display: Default::default(),
         rdp_clipboard: Default::default(),
+        rdp_redirection: Default::default(),
         rdp_reconnect: Default::default(),
 
         vnc_security: Default::default(),
@@ -365,6 +422,7 @@ fn editor(group_id: Option<&str>, pending_group_name: Option<&str>) -> Connectio
         vnc_reconnect: Default::default(),
         vnc_shared: true,
         vnc_view_only: false,
+        spice: Default::default(),
         password_source: ConnectionEditorPasswordSource::Ask,
         password_id: None,
         account_id: None,
@@ -388,6 +446,8 @@ fn editor(group_id: Option<&str>, pending_group_name: Option<&str>) -> Connectio
         agent_forwarding_config: Default::default(),
         agent_allow_all_confirmed: false,
         agent_forwarding_endpoint_index: 0,
+        agent_auth_policy: Default::default(),
+        agent_picker_purpose: Default::default(),
         agent_preview: None,
         agent_preview_loading: false,
         backspace_mode: "del".to_string(),
@@ -1527,6 +1587,25 @@ fn account_dropdown_escape_closes_the_menu_before_the_connection_editor(cx: &mut
 }
 
 #[gpui::test]
+fn ftp_passive_mode_select_routes_to_the_editor_draft(cx: &mut TestAppContext) {
+    let test_dir = TestConfigDir::new("nyaterm-ftp-passive-select");
+    let (app, vcx) = hosted_editor(cx, test_dir.path(), 640., 720., 12.);
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_connection_editor_kind(ConnectionKindTab::Ftp, cx);
+            app.set_connection_editor_section(crate::models::ConnectionEditorSection::Advanced, cx);
+            app.on_select_changed("connection-editor-ftp-passive-mode", Some("epsv"), cx);
+            let passive_mode = app
+                .connection_state
+                .active_editor_draft()
+                .map(|editor| editor.ftp_passive_mode.clone());
+            assert_eq!(passive_mode.as_deref(), Some("epsv"));
+        });
+    });
+    draw_editor(&app, vcx);
+}
+
+#[gpui::test]
 fn vnc_no_authentication_hides_password_controls_without_losing_the_draft(cx: &mut TestAppContext) {
     let test_dir = TestConfigDir::new("nyaterm-vnc-auth-draft");
     let (app, vcx) = hosted_editor(cx, test_dir.path(), 640., 720., 12.);
@@ -1736,6 +1815,7 @@ fn connection_editor_categories_fit_wide_and_compact_viewports() {
                 ConnectionKindTab::Serial,
                 ConnectionKindTab::Rdp,
                 ConnectionKindTab::Vnc,
+                ConnectionKindTab::Ftp,
             ] {
                 vcx.update(|_, cx| {
                     app.update(cx, |app, cx| app.set_connection_editor_kind(kind, cx))
@@ -1831,7 +1911,11 @@ fn connection_editor_categories_fit_wide_and_compact_viewports() {
                     assert!(navigation.right() <= scroll.left());
                     assert_eq!(navigation.top(), scroll.top());
                     assert_eq!(navigation.size.height, scroll.size.height);
-                    for selector in ["connection-editor-save", "connection-editor-close"] {
+                    for selector in [
+                        "connection-editor-test",
+                        "connection-editor-save",
+                        "connection-editor-close",
+                    ] {
                         let button = vcx.debug_bounds(selector).unwrap();
                         assert!(button.left() >= panel.left() && button.right() <= panel.right());
                         assert!(button.top() >= panel.top() && button.bottom() <= panel.bottom());
@@ -1841,6 +1925,58 @@ fn connection_editor_categories_fit_wide_and_compact_viewports() {
         }
     }
 }
+#[gpui::test]
+fn connection_editor_test_button_probes_a_telnet_draft_without_saving(cx: &mut TestAppContext) {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener");
+    let port = listener.local_addr().expect("listener address").port();
+    let test_dir = TestConfigDir::new("nyaterm-connection-editor-test-button");
+    let (app, vcx) = hosted_editor(cx, test_dir.path(), 900., 680., 12.);
+    let _ = &listener;
+
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_connection_editor_kind(ConnectionKindTab::Telnet, cx);
+            let mut draft = app
+                .connection_state
+                .active_editor_draft()
+                .expect("editor draft");
+            draft.host = "127.0.0.1".into();
+            draft.port = port.to_string();
+            draft.auth_mode = "none".into();
+            app.connection_state.begin_editor(draft);
+        });
+    });
+    draw_editor(&app, vcx);
+    let test_button = vcx
+        .debug_bounds("connection-editor-test")
+        .expect("test button renders");
+    vcx.simulate_click(test_button.center(), Modifiers::default());
+
+    let expected = rust_i18n::t!("dialog.testConnectionTcpOk").to_string();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        vcx.run_until_parked();
+        let status = vcx.update(|_, cx| app.read(cx).shell.status().to_string());
+        if status == expected {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "connection test did not finish: {status}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    vcx.update(|_, cx| {
+        assert!(
+            app.read(cx)
+                .connection_state
+                .active_editor_draft()
+                .is_some(),
+            "a test must not close or save the draft"
+        );
+    });
+}
+
 #[gpui::test]
 fn category_navigation_preserves_input_entities_and_keyboard_focus(cx: &mut TestAppContext) {
     use crate::models::ConnectionEditorSection;
@@ -2348,5 +2484,81 @@ fn the_baud_popover_defers_the_rate_without_losing_the_saved_one(cx: &mut TestAp
         let draft = state.active_editor_draft().unwrap();
         assert!(!draft.serial_prompt_baud_rate);
         assert_eq!(draft.baud_rate, "115200");
+    });
+}
+
+#[gpui::test]
+fn login_identity_picker_keeps_policies_separate_and_discards_stale_previews(
+    cx: &mut TestAppContext,
+) {
+    use crate::models::ConnectionEditorSelect;
+    use crate::models::connections::AgentIdentityPickerPurpose;
+    let test_dir = TestConfigDir::new("nyaterm-editor-login-identities");
+    let (app, vcx) = hosted_editor(cx, test_dir.path(), 900., 680., 12.);
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_connection_editor_kind(ConnectionKindTab::Ssh, cx);
+            let state = &mut app.connection_state;
+            state.set_editor_select_value(
+                ConnectionEditorSelect::Authentication,
+                Some("agent".into()),
+            );
+            state.set_editor_agent_auth_restricted(true);
+            state.set_editor_agent_picker_purpose(AgentIdentityPickerPurpose::Authentication);
+            state.set_editor_agent_identity_picker_open(true);
+            let fingerprint = format!("SHA256:{}", "A".repeat(43));
+            assert!(state.toggle_editor_agent_allowlist_fingerprint(&fingerprint));
+            let draft = state.active_editor_draft().unwrap();
+            assert!(draft.agent_auth_policy.allows(&fingerprint));
+            assert_eq!(
+                draft.agent_forwarding_config.policy,
+                nyaterm_core::SshAgentForwardingPolicy::default()
+            );
+            let (old, _) = state.begin_editor_agent_preview().unwrap();
+            state.set_editor_agent_picker_purpose(AgentIdentityPickerPurpose::Forwarding);
+            assert!(!state.set_editor_agent_preview(old, Default::default()));
+            state.toggle_editor_agent_allowlist_fingerprint(&fingerprint);
+            state.set_editor_agent_picker_purpose(AgentIdentityPickerPurpose::Authentication);
+            state.toggle_editor_agent_allowlist_fingerprint(&fingerprint);
+            let draft = state.active_editor_draft().unwrap();
+            assert!(!draft.agent_auth_policy.allows(&fingerprint));
+            assert_eq!(
+                draft.agent_forwarding_config.policy,
+                nyaterm_core::SshAgentForwardingPolicy::Allowlist {
+                    fingerprints: vec![fingerprint.clone()]
+                }
+            );
+            // An unavailable selected identity must survive preview refreshes.
+            state.toggle_editor_agent_allowlist_fingerprint(&fingerprint);
+            let (old, _) = state.begin_editor_agent_preview().unwrap();
+            state.set_editor_select_value(
+                ConnectionEditorSelect::SshAgentEndpoint,
+                Some("auto".into()),
+            );
+            assert!(!state.set_editor_agent_preview(old, Default::default()));
+            let (current, _) = state.begin_editor_agent_preview().unwrap();
+            assert!(state.set_editor_agent_preview(current, Default::default()));
+            assert!(
+                state
+                    .active_editor_draft()
+                    .unwrap()
+                    .agent_auth_policy
+                    .allows(&fingerprint)
+            );
+            cx.notify();
+        })
+    });
+    draw_editor(&app, vcx);
+    assert!(
+        vcx.debug_bounds("connection-agent-missing-identity-0")
+            .is_some()
+    );
+    vcx.update(|_, cx| {
+        app.update(cx, |app, _| {
+            let state = &mut app.connection_state;
+            let (old, _) = state.begin_editor_agent_preview().unwrap();
+            state.set_editor_agent_identity_picker_open(false);
+            assert!(!state.set_editor_agent_preview(old, Default::default()));
+        })
     });
 }

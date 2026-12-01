@@ -49,22 +49,17 @@ impl SettingsPanel {
             .child(appearance_form_section_with_action(
                 palette,
                 t!("themeDesigner.sectionTitle"),
-                t!("themeDesigner.sectionDesc"),
+                None,
                 manage_themes,
                 div()
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .child(appearance_settings_field(
-                        palette,
-                        t!("settings.theme"),
-                        None,
-                        self.appearance_theme_select(false, cx),
-                    ))
+                    .child(self.appearance_theme_settings(cx))
                     .child(appearance_settings_field(
                         palette,
                         t!("settings.terminalTheme"),
-                        Some(SharedString::from(t!("settings.terminalThemeDesc"))),
+                        None,
                         self.appearance_theme_select(true, cx),
                     ))
                     .child(appearance_settings_field(
@@ -362,7 +357,7 @@ impl SettingsPanel {
             ));
         }
 
-        appearance_form_section_with_action(palette, title, desc, add_action, content)
+        appearance_form_section_with_action(palette, title, Some(desc.into()), add_action, content)
     }
 
     fn appearance_font_stack_rows(
@@ -569,7 +564,7 @@ impl SettingsPanel {
             .resolve_font_stack(&families, terminal, platform_default)
     }
 
-    fn appearance_theme_select(
+    pub(super) fn appearance_theme_select(
         &mut self,
         terminal: bool,
         cx: &mut Context<Self>,
@@ -722,12 +717,11 @@ type AppearanceClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + '
 fn appearance_form_section_with_action(
     palette: ThemePalette,
     title: impl Into<SharedString>,
-    desc: impl Into<SharedString>,
+    desc: Option<SharedString>,
     action: impl IntoElement,
     content: impl IntoElement,
 ) -> impl IntoElement {
     let title: SharedString = title.into();
-    let desc: SharedString = desc.into();
     div()
         .rounded(radius_lg())
         .border_1()
@@ -755,13 +749,15 @@ fn appearance_form_section_with_action(
                                 .text_color(rgb(palette.text))
                                 .child(title),
                         )
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_size(px(12.))
-                                .text_color(rgb(palette.text_dimmed))
-                                .child(desc),
-                        ),
+                        .when_some(desc, |this, desc| {
+                            this.child(
+                                div()
+                                    .mt_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(palette.text_dimmed))
+                                    .child(desc),
+                            )
+                        }),
                 )
                 .child(action),
         )

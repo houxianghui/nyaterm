@@ -4,8 +4,8 @@ use gpui::{Context, IntoElement, SharedString, div, prelude::*};
 use nyaterm_ui::NyaSelectOption;
 
 use crate::features::pages::settings::panel::SettingsPanel;
+use crate::features::pages::settings::settings_button;
 use crate::models::HeaderStatusMode;
-use crate::widgets::small_button;
 
 use super::super::{
     settings_form_row, settings_form_section, settings_segmented_control,
@@ -59,12 +59,6 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(settings_form_row(
-                palette,
-                rust_i18n::t!("android.adbExecutable"),
-                Some(SharedString::from(rust_i18n::t!("android.adbPathHint"))),
-                self.existing_text_input_box("settings.android.adb-path", false),
-            ))
             .child(settings_form_section(
                 palette,
                 None,
@@ -88,7 +82,7 @@ impl SettingsPanel {
                     .child(settings_form_row(
                         palette,
                         t!("settings.headerStatus"),
-                        Some(SharedString::from(t!("settings.headerStatusDesc"))),
+                        None,
                         self.settings_select_control(
                             "settings.general.header-status",
                             std::iter::once(NyaSelectOption::new(
@@ -138,14 +132,28 @@ impl SettingsPanel {
                                 this.toggle_confirm_on_close(cx);
                             }),
                         ),
+                    ))
+                    .child(settings_form_row(
+                        palette,
+                        t!("settings.openNewConnectionAfterSave"),
+                        None,
+                        settings_switch(
+                            palette,
+                            "general-open-new-connection-after-save",
+                            self.settings.summary().open_new_connection_after_save,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_open_new_connection_after_save(cx);
+                            }),
+                        ),
                     )),
             ))
+            .child(self.connection_types_settings_section(cx))
             .child(self.startup_settings_section(cx))
             .child(self.data_directory_section(cx))
             .child(settings_form_section(
                 palette,
                 Some(t!("settings.diagnostics")),
-                Some(t!("settings.diagnosticsDesc")),
+                None,
                 div()
                     .flex()
                     .flex_col()
@@ -201,7 +209,7 @@ impl SettingsPanel {
                     .child(settings_form_row(
                         palette,
                         t!("settings.logShardSize"),
-                        Some(SharedString::from(t!("settings.logShardSizeDesc"))),
+                        None,
                         self.settings_select_control(
                             "settings.general.diagnostics-shard-size",
                             shard_options,
@@ -213,27 +221,27 @@ impl SettingsPanel {
                             cx,
                         ),
                     ))
-                    .child(div().flex().justify_end().child(small_button(
-                        palette,
-                        "general-open-logs",
-                        t!("settings.openLogs"),
-                        cx.listener(|this, _, _, cx| {
-                            this.reveal_log_dir(cx);
-                        }),
-                    )))
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.exportDiagnostics"),
-                        Some(SharedString::from(t!("settings.exportDiagnosticsDesc"))),
-                        small_button(
-                            palette,
-                            "general-export-diagnostics",
-                            t!("settings.exportDiagnostics"),
-                            cx.listener(|this, _, _, cx| {
-                                this.prompt_diagnostics_export(cx);
-                            }),
-                        ),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap_2()
+                            .child(settings_button(
+                                "general-open-logs",
+                                t!("settings.openLogs"),
+                                cx.listener(|this, _, _, cx| {
+                                    this.reveal_log_dir(cx);
+                                }),
+                            ))
+                            .child(settings_button(
+                                "general-export-diagnostics",
+                                t!("settings.exportDiagnostics"),
+                                cx.listener(|this, _, _, cx| {
+                                    this.prompt_diagnostics_export(cx);
+                                }),
+                            )),
+                    ),
             ))
     }
 }

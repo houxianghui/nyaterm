@@ -54,8 +54,19 @@ impl SettingsPanel {
                     .child(settings_form_row(
                         palette,
                         t!("settings.scrollbackLines"),
-                        Some(SharedString::from(t!("settings.scrollbackLinesDesc"))),
+                        None,
                         self.existing_number_input_box("settings.number.terminal-scrollback-lines"),
+                    ))
+                    .child(settings_form_row(
+                        palette,
+                        t!("settings.terminalBell"),
+                        Some(SharedString::from(t!("settings.terminalBellDesc"))),
+                        settings_switch(
+                            palette,
+                            "terminal-bell",
+                            self.settings.summary().terminal_bell_enabled,
+                            cx.listener(|this, _, _, cx| this.toggle_terminal_bell(cx)),
+                        ),
                     ))
                     .child(settings_form_row(
                         palette,
@@ -87,6 +98,40 @@ impl SettingsPanel {
                             "settings.number.terminal-keep-alive-interval",
                         ),
                     ))
+                    .child(settings_form_row(
+                        palette,
+                        t!("x11.mode"),
+                        Some(SharedString::from(t!("x11.sharedDescription"))),
+                        self.settings_select_control(
+                            "settings.terminal.x11-mode",
+                            {
+                                let mut modes = vec![
+                                    NyaSelectOption::new("auto", t!("x11.auto")),
+                                    NyaSelectOption::new("external", t!("x11.external")),
+                                ];
+                                if cfg!(all(windows, target_arch = "x86_64")) {
+                                    modes.push(NyaSelectOption::new("managed", t!("x11.managed")));
+                                }
+                                modes
+                            },
+                            self.settings.summary().x11_mode.as_str().to_owned(),
+                            false,
+                            cx,
+                        ),
+                    ))
+                    .when(cfg!(all(windows, target_arch = "x86_64")), |this| {
+                        this.child(settings_form_row(
+                            palette,
+                            t!("x11.clipboard"),
+                            Some(SharedString::from(t!("x11.clipboardDescription"))),
+                            settings_switch(
+                                palette,
+                                "x11-clipboard",
+                                self.settings.summary().x11_clipboard,
+                                cx.listener(|this, _, _, cx| this.toggle_x11_clipboard(cx)),
+                            ),
+                        ))
+                    })
                     .child(
                         div()
                             .flex()
@@ -124,9 +169,7 @@ impl SettingsPanel {
                                     .child(settings_form_row(
                                         palette,
                                         t!("settings.zebraStripesByRow"),
-                                        Some(SharedString::from(t!(
-                                            "settings.zebraStripesByRowDesc"
-                                        ))),
+                                        None,
                                         settings_switch(
                                             palette,
                                             "terminal-zebra-stripes-by-row",
@@ -217,6 +260,19 @@ impl SettingsPanel {
                                 this.toggle_terminal_reconnect_restore_cwd(cx);
                             }),
                         ),
+                    ))
+                    .child(settings_form_row(
+                        palette,
+                        t!("settings.serialReconnectEnter"),
+                        None,
+                        settings_switch(
+                            palette,
+                            "terminal-serial-reconnect-send-enter",
+                            self.settings.summary().terminal_serial_reconnect_send_enter,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_terminal_serial_reconnect_send_enter(cx);
+                            }),
+                        ),
                     )),
             ))
             .child(settings_form_section(
@@ -226,7 +282,7 @@ impl SettingsPanel {
                 self.settings_select_field(
                     "settings.interaction.default-encoding",
                     t!("settings.defaultEncoding"),
-                    Some(SharedString::from(t!("settings.defaultEncodingDesc"))),
+                    None,
                     (
                         nyaterm_core::character_encoding::CharacterEncoding::ALL
                             .into_iter()
@@ -258,6 +314,24 @@ impl SettingsPanel {
                             action_links_enabled,
                             cx.listener(|this, _, _, cx| {
                                 this.toggle_terminal_action_links(cx);
+                            }),
+                        ),
+                    ))
+                    .child(settings_form_row(
+                        palette,
+                        t!("settings.actionLinksInsertCommands"),
+                        Some(SharedString::from(t!(
+                            "settings.actionLinksInsertCommandsDesc"
+                        ))),
+                        settings_switch_with_enabled(
+                            palette,
+                            "terminal-action-links-insert-commands",
+                            self.settings
+                                .summary()
+                                .terminal_action_links_insert_commands,
+                            action_links_enabled,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_terminal_action_links_insert_commands(cx);
                             }),
                         ),
                     ))

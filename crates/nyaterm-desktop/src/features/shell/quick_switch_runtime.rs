@@ -109,11 +109,22 @@ impl NyaTermApp {
                         return;
                     }
                 }
+                crate::models::WorkspaceTabId::Plugin(key) => {
+                    if let Some(detail) = self.plugins.details.get(&key) {
+                        let focus = detail.read(cx).focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    return;
+                }
                 crate::models::WorkspaceTabId::Settings => {
                     let focus = self.settings_panel.read(cx).focus_handle(cx);
                     if !focus.contains_focused(window, cx) {
                         window.focus(&focus, cx);
                     }
+                    return;
+                }
+                crate::models::WorkspaceTabId::Note(id) => {
+                    self.focus_note_editor(&id, window, cx);
                     return;
                 }
                 crate::models::WorkspaceTabId::Session(_) => {}
@@ -154,17 +165,32 @@ impl NyaTermApp {
                 active,
                 endpoint: self.session.metadata(&session.id).and_then(|metadata| {
                     match &metadata.launch_config {
-                        SessionLaunchConfig::Ssh(config) => Some((&config.host, config.port)),
-                        SessionLaunchConfig::Telnet(config) => Some((&config.host, config.port)),
-                        SessionLaunchConfig::Rdp(config) => Some((&config.host, config.port)),
-                        SessionLaunchConfig::Vnc(config) => Some((&config.host, config.port)),
+                        SessionLaunchConfig::Mosh(config) => {
+                            Some((config.ssh.host.as_str(), config.ssh.port))
+                        }
+                        SessionLaunchConfig::Ssh(config) => {
+                            Some((config.host.as_str(), config.port))
+                        }
+                        SessionLaunchConfig::Telnet(config) => {
+                            Some((config.host.as_str(), config.port))
+                        }
+                        SessionLaunchConfig::Rdp(config) => {
+                            Some((config.host.as_str(), config.port))
+                        }
+                        SessionLaunchConfig::Spice(config) => config.public_endpoint(),
+                        SessionLaunchConfig::Vnc(config) => {
+                            Some((config.host.as_str(), config.port))
+                        }
+                        SessionLaunchConfig::Ftp(config) => {
+                            Some((config.host.as_str(), config.port))
+                        }
                         SessionLaunchConfig::AdbShell(_)
                         | SessionLaunchConfig::AdbFiles(_)
                         | SessionLaunchConfig::AdbScreen(_)
                         | SessionLaunchConfig::Local(_)
                         | SessionLaunchConfig::Serial(_) => None,
                     }
-                    .map(|(host, port)| (host.clone(), port))
+                    .map(|(host, port)| (host.to_owned(), port))
                 }),
             });
         }
@@ -191,12 +217,34 @@ impl NyaTermApp {
                         endpoint: None,
                     });
                 }
+                crate::models::WorkspaceTabId::Plugin(id) => {
+                    session_items.push(QuickSwitchItem::Session {
+                        active: active_tab.as_deref() == Some(&key),
+                        id: key,
+                        title: id.id(),
+                        subtitle: t!("plugins.title").to_string(),
+                        endpoint: None,
+                    });
+                }
                 crate::models::WorkspaceTabId::Settings => {
                     session_items.push(QuickSwitchItem::Session {
                         active: active_tab.as_deref() == Some(&key),
                         id: key,
                         title: t!("settings.title").to_string(),
                         subtitle: t!("settings.title").to_string(),
+                        endpoint: None,
+                    });
+                }
+                crate::models::WorkspaceTabId::Note(id) => {
+                    session_items.push(QuickSwitchItem::Session {
+                        active: active_tab.as_deref() == Some(&key),
+                        id: key,
+                        title: self
+                            .notes
+                            .node(&id)
+                            .map(|(_, _, title)| title)
+                            .unwrap_or_else(|| t!("panel.notes").to_string()),
+                        subtitle: t!("panel.notes").to_string(),
                         endpoint: None,
                     });
                 }
@@ -334,8 +382,14 @@ impl NyaTermApp {
     ) {
         let command_focus = window.focused(cx);
         self.close_quick_switch(cx);
-        self.mark_user_activity();
+
         match item {
+            QuickSwitchItem::Extension { contribution, .. } => {
+                self.open_panel(crate::models::NavItem::Plugins, cx);
+                self.plugins.panel.update(cx, |panel, cx| {
+                    panel.run_contribution(contribution, None, cx)
+                });
+            }
             QuickSwitchItem::Session { id, .. } => {
                 self.select_session(id, cx);
             }

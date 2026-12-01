@@ -110,7 +110,11 @@ impl NyaTermApp {
                 return;
             }
             // The settings surface owns its own focus targets.
-            crate::models::WorkspaceTabId::Settings => return,
+            crate::models::WorkspaceTabId::Note(_)
+            | crate::models::WorkspaceTabId::Settings
+            | crate::models::WorkspaceTabId::Plugin(_) => {
+                return;
+            }
             crate::models::WorkspaceTabId::Session(_) => {}
         }
         if self.session_is_sftp_only(session) {
@@ -266,6 +270,7 @@ mod tests {
     ) -> PendingSessionStart {
         PendingSessionStart {
             preparing: false,
+            offer_serial_reconnect_selection: false,
             mcp_open_operation_id: None,
             requested_ssh_runtime_mode: None,
             attempt: Default::default(),

@@ -167,6 +167,9 @@ impl ConnectionStore {
             save_connection_in_txn(&txn, connection)?;
         }
         txn.commit()?;
+        if !passwords.is_empty() {
+            self.invalidate_credential_inputs();
+        }
         if !ssh_keys.is_empty() {
             bump_ssh_key_revision();
         }
@@ -786,6 +789,7 @@ mod tests {
             ai_execution_profile: AiExecutionProfile::Auto,
             x11_forwarding: false,
             auth_agent_endpoint: None,
+            auth_agent_policy: Default::default(),
             agent_forwarding_config: None,
             legacy_agent_forwarding: None,
             encoding: String::new(),

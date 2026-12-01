@@ -11,6 +11,7 @@ use crate::features::commands::{
 use crate::features::connections::{ConnectionFeatureFocus, ConnectionFeatureState};
 use crate::features::file_manager::FileManagerFeatureState;
 use crate::features::mcp::McpHostFeatureState;
+use crate::features::networktools::NetworkToolsFeatureState;
 use crate::features::notes::{NotesFeatureState, NotesPanel};
 use crate::features::pages::connections::panel::ConnectionPanel;
 use crate::features::pages::settings::panel::SettingsPanel;
@@ -70,6 +71,7 @@ impl NyaTermApp {
         let session_manager = session_hub.manager();
         let android_devices = session_hub.android_devices();
         let ssh_connections = session_hub.ssh_connections();
+        let security_keys = session_hub.security_keys();
         nyaterm_core::warm_terminal_input_tracker();
         let NyaTermStoreClients {
             ui: store_ui,
@@ -173,6 +175,10 @@ impl NyaTermApp {
         settings.ui_activity_bar_hidden_items = activity_bar_layout.hidden_items.clone();
         settings.ui_activity_bar_right_top = activity_bar_layout.right_top.clone();
         settings.ui_activity_bar_left_bottom = activity_bar_layout.left_bottom.clone();
+        let quick_view_mode =
+            quick_command_view_mode_from_setting(&settings.ui_quick_cmd_view_mode);
+        let mut left_open_panels = settings.ui_left_open_panels.clone();
+        let mut right_open_panels = settings.ui_right_open_panels.clone();
         let mut active_left_panel = settings
             .ui_active_left_panel
             .as_deref()
@@ -187,21 +193,59 @@ impl NyaTermApp {
             .filter(|item| {
                 activity_bar_layout.side_for_entry(item.persistence_id()) == Some(PanelSide::Right)
             });
+        if !quick_view_mode.is_sidebar() || !settings.ui_quick_cmd_visible {
+            left_open_panels.retain(|id| id != "quickCmdBar");
+            right_open_panels.retain(|id| id != "quickCmdBar");
+            if active_left_panel == Some(NavItem::QuickCommands) {
+                active_left_panel = left_open_panels
+                    .first()
+                    .and_then(|id| NavItem::from_persistence_id(id));
+            }
+            if active_right_panel == Some(NavItem::QuickCommands) {
+                active_right_panel = right_open_panels
+                    .first()
+                    .and_then(|id| NavItem::from_persistence_id(id));
+            }
+        } else {
+            let quick_side = activity_bar_layout
+                .side_for_entry("quickCmdBar")
+                .unwrap_or(PanelSide::Right);
+            let already_present = active_left_panel == Some(NavItem::QuickCommands)
+                || active_right_panel == Some(NavItem::QuickCommands)
+                || left_open_panels.iter().any(|id| id == "quickCmdBar")
+                || right_open_panels.iter().any(|id| id == "quickCmdBar");
+            if !already_present {
+                match quick_side {
+                    PanelSide::Left => {
+                        if settings.ui_panel_multi_open {
+                            left_open_panels.push("quickCmdBar".to_string());
+                        }
+                        active_left_panel = Some(NavItem::QuickCommands);
+                        settings.ui_left_panel_collapsed = false;
+                    }
+                    PanelSide::Right => {
+                        if settings.ui_panel_multi_open {
+                            right_open_panels.push("quickCmdBar".to_string());
+                        }
+                        active_right_panel = Some(NavItem::QuickCommands);
+                        settings.ui_right_panel_collapsed = false;
+                    }
+                }
+            }
+        }
         let mut left_sidebar_collapsed = panel_collapsed_from_persistence(
             settings.ui_left_panel_collapsed,
             settings.ui_panel_multi_open,
             active_left_panel.is_some(),
-            !settings.ui_left_open_panels.is_empty(),
+            !left_open_panels.is_empty(),
         );
         let mut right_inspector_collapsed = panel_collapsed_from_persistence(
             settings.ui_right_panel_collapsed,
             settings.ui_panel_multi_open,
             active_right_panel.is_some(),
-            !settings.ui_right_open_panels.is_empty(),
+            !right_open_panels.is_empty(),
         );
         let security_secrets_unlocked = !settings.has_master_password;
-        let mut left_open_panels = settings.ui_left_open_panels.clone();
-        let mut right_open_panels = settings.ui_right_open_panels.clone();
         let panel_stack_sizes = settings
             .ui_panel_stack_sizes
             .iter()
@@ -233,7 +277,16 @@ impl NyaTermApp {
             tracing::warn!(%error, "terminal encoding configuration rejected");
         }
         let terminal_frame_pipeline = TerminalFramePipeline::spawn(recording_writer.clone());
-        let terminal_colors = SettingsFeatureState::resolve_terminal_color_palette(&settings);
+        // Install host policy before the bridge can enqueue the first output.
+        terminal_frame_pipeline
+            .set_ignore_alternate_screen(settings.interaction_disable_alternate_screen);
+        terminal_frame_pipeline.set_logical_line_snapshots(
+            settings.terminal_wrap_mode == nyaterm_core::models::settings::TerminalWrapMode::None,
+        );
+        let system_appearance =
+            crate::features::shell::system_theme::system_appearance(cx.window_appearance());
+        let terminal_colors =
+            SettingsFeatureState::resolve_terminal_color_palette(&settings, system_appearance);
         terminal_screen.set_color_palette(terminal_colors);
         // Configure the worker before the bridge can enqueue the first color query.
         terminal_frame_pipeline.set_color_palette(terminal_colors);
@@ -272,6 +325,12 @@ impl NyaTermApp {
             blocking_jobs.clone(),
             cx,
         );
+        let networktools_settings = store_blocking
+            .request_fn(nyaterm_store::StoreDomain::Settings, |store| {
+                store.load_networktools_settings()
+            })
+            .unwrap_or_default();
+        let networktools = NetworkToolsFeatureState::new(networktools_settings);
         let send_command = SendCommandFeatureState::new(cx);
         cx.observe(&send_command.presentation(cx).hex, |_, _, cx| cx.notify())
             .detach();
@@ -311,8 +370,11 @@ impl NyaTermApp {
                 categories: quick_command_categories,
                 history: command_history,
                 sort_mode: quick_command_sort_mode_from_setting(&settings.ui_quick_cmd_sort_mode),
-                view_mode: quick_command_view_mode_from_setting(&settings.ui_quick_cmd_view_mode),
+                view_mode: quick_view_mode,
                 selected_category: settings.ui_quick_cmd_selected_category.clone(),
+                sidebar_expanded_category_ids: settings
+                    .ui_quick_cmd_sidebar_expanded_category_ids
+                    .clone(),
                 focus: QuickCommandFeatureFocus {
                     editor: cx.focus_handle(),
                     category_trigger: cx.focus_handle(),
@@ -382,14 +444,17 @@ impl NyaTermApp {
                     otp_editor: cx.focus_handle(),
                     password_editor: cx.focus_handle(),
                     credential_editor: cx.focus_handle(),
+                    credential_account_trigger: cx.focus_handle(),
                     screen_lock: cx.focus_handle(),
                 },
             ),
             remote_ops: RemoteOpsFeatureState::new(RemoteOpsFeatureFocus {}),
             remote_panels,
             host_tool_panels,
+            networktools,
             remote_desktop: RemoteDesktopFeatureState::new(cx.focus_handle()),
             android: crate::features::android::AndroidFeatureState::new(android_devices),
+            ftp: crate::features::ftp::FtpFeatureState::default(),
             translation: TranslationFeatureState::new(translation_settings),
             update,
             cloud_sync: {
@@ -401,6 +466,7 @@ impl NyaTermApp {
             activation: Default::default(),
             session: SessionFeatureState::new(
                 session_manager,
+                security_keys,
                 ssh_connections,
                 session_event_bridge,
                 otp_provider,
@@ -418,11 +484,13 @@ impl NyaTermApp {
                 selected_nav,
                 bottom_panel_mode: if settings.ui_serial_send_visible {
                     BottomPanelMode::CommandSend
-                } else if settings.ui_quick_cmd_visible {
+                } else if quick_view_mode.is_bottom_panel() && settings.ui_quick_cmd_visible {
                     BottomPanelMode::QuickCommands
                 } else {
                     BottomPanelMode::Hidden
                 },
+                command_bar_visible: quick_view_mode.is_command_bar()
+                    && settings.ui_quick_cmd_visible,
                 quick_commands_height: quick_cmd_height,
                 command_send_height: serial_send_height,
                 active_left_panel,
@@ -441,6 +509,7 @@ impl NyaTermApp {
             sync_input: SyncInputFeatureState::new(cx.focus_handle()),
             settings: SettingsFeatureState::new(
                 SettingsFeatureInit {
+                    system_appearance,
                     summary: settings,
                     keyword_config: keyword_highlights,
                     store_path: store_status.0,
@@ -467,6 +536,7 @@ impl NyaTermApp {
             _test_config_dir: None,
         };
         app.update_custom_icons(custom_icons, cx);
+        app.ensure_networktools_pump(cx);
         // The cached settings panel starts on General, even before navigation
         // opens it. Build that tab's input before publishing its first snapshot.
         app.ensure_settings_tab_inputs(crate::models::SettingsTab::General, cx);
@@ -495,16 +565,26 @@ impl NyaTermApp {
         stores: crate::entities::UiStoreHandles,
         cx: &mut Context<Self>,
     ) -> Self {
-        // Tests bypass main(), which preloads the catalog on a dedicated worker
-        // before any view translates on the smaller Windows UI thread stack.
-        crate::preload_i18n().expect("preload translations for test app");
-        let test_config_dir =
-            crate::test_support::TestConfigDir::from_path(runtime.data_dir().to_path_buf());
         let store_runtime = StoreRuntime::spawn(StoreConfig {
             config_dir: runtime.config_dir().to_path_buf(),
             portable_key_path: runtime.portable_key_path().map(ToOwned::to_owned),
         })
         .expect("spawn test store runtime");
+        Self::new_with_test_store(runtime, stores, &store_runtime, cx)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_test_store(
+        runtime: AppRuntime,
+        stores: crate::entities::UiStoreHandles,
+        store_runtime: &StoreRuntime,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Tests bypass main(), which preloads the catalog on a dedicated worker
+        // before any view translates on the smaller Windows UI thread stack.
+        crate::preload_i18n().expect("preload translations for test app");
+        let test_config_dir =
+            crate::test_support::TestConfigDir::from_path(runtime.data_dir().to_path_buf());
         let store_ui = store_runtime.ui_client();
         let store_blocking = store_runtime.blocking_client();
         let bootstrap = store_blocking
@@ -548,7 +628,9 @@ fn apply_workspace_ui_to_settings(
     settings.ui_transfer_height = ui.transfer_panel_height;
     settings.ui_quick_cmd_height = ui.bottom_panel_height;
     settings.ui_serial_send_height = ui.serial_send_panel_height;
-    settings.ui_quick_cmd_visible = ui.bottom_panel_mode == "quick_commands";
+    settings.ui_quick_cmd_visible = ui
+        .quick_commands_visible
+        .unwrap_or_else(|| ui.bottom_panel_mode == "quick_commands");
     settings.ui_serial_send_visible = ui.bottom_panel_mode == "command_send";
     settings.ui_active_left_panel = ui.active_left_panel.clone();
     settings.ui_active_right_panel = ui.active_right_panel.clone();

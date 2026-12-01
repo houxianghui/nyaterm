@@ -68,8 +68,11 @@ fn new_session_connection_protocol(connection: &SavedConnection) -> &'static str
         ConnectionType::Serial { .. } => "serial",
         ConnectionType::Rdp { .. } => "rdp",
         ConnectionType::Ssh { .. } => "ssh",
+        ConnectionType::Mosh { .. } => "mosh",
         ConnectionType::Vnc { .. } => "vnc",
+        ConnectionType::Spice { .. } => "spice",
         ConnectionType::Adb { .. } => "adb",
+        ConnectionType::Ftp { .. } => "ftp",
     }
 }
 
@@ -284,6 +287,24 @@ impl NyaTermApp {
                         );
                         continue;
                     }
+                    crate::models::WorkspaceTabId::Plugin(id) => {
+                        let title = self.plugin_title(&id, cx);
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("open-plugin-{}", id.id())))
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .child(title)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.activate_workspace_tab(&key, cx);
+                                    app.shell.close_root_menus();
+                                    app.focus_active_workspace_surface(window, cx);
+                                })),
+                        );
+                        continue;
+                    }
                     crate::models::WorkspaceTabId::Settings => {
                         let selected = active_id.as_deref() == Some(&key);
                         list = list.child(
@@ -302,6 +323,24 @@ impl NyaTermApp {
                                 }))
                                 .child(ordinals.get(&key).copied().unwrap_or(index + 1).to_string())
                                 .child(t!("settings.title").to_string())
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.activate_workspace_tab(&key, cx);
+                                    app.shell.close_root_menus();
+                                    app.focus_active_workspace_surface(window, cx);
+                                })),
+                        );
+                        continue;
+                    }
+                    crate::models::WorkspaceTabId::Note(id) => {
+                        let (name, dirty) = self.note_tab_title(&id, cx);
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("open-note-{id}")))
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .child(if dirty { format!("● {name}") } else { name })
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     app.activate_workspace_tab(&key, cx);
                                     app.shell.close_root_menus();
@@ -342,14 +381,17 @@ impl NyaTermApp {
                     || match session.kind {
                         nyaterm_transport::SessionKind::LocalPty => "Local",
                         nyaterm_transport::SessionKind::Ssh => "SSH",
+                        nyaterm_transport::SessionKind::Mosh => "Mosh",
                         nyaterm_transport::SessionKind::Telnet => "Telnet",
                         nyaterm_transport::SessionKind::Serial => "Serial",
                         nyaterm_transport::SessionKind::RawTcp => "SSH",
                         nyaterm_transport::SessionKind::Rdp => "RDP",
                         nyaterm_transport::SessionKind::Vnc => "VNC",
+                        nyaterm_transport::SessionKind::Spice => "SPICE",
                         nyaterm_transport::SessionKind::AdbShell
                         | nyaterm_transport::SessionKind::AdbFiles
                         | nyaterm_transport::SessionKind::AdbScreen => "Android",
+                        nyaterm_transport::SessionKind::Ftp => "FTP",
                     },
                     SavedConnection::kind_label,
                 );
@@ -611,6 +653,16 @@ impl NyaTermApp {
                             .text_color(rgb(palette.text))
                             .child(new_session_label),
                     ),
+            )
+            .child(
+                nyaterm_ui::NyaButton::new(
+                    format!("spice-open-file-{menu_id_suffix}"),
+                    t!("spice.openFile"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_new_session_menu(cx);
+                    this.prompt_spice_connection_file(cx);
+                })),
             )
             .child(all_sessions_popover);
 
@@ -1132,6 +1184,7 @@ mod tests {
             ai_execution_profile: Default::default(),
             x11_forwarding: false,
             auth_agent_endpoint: None,
+            auth_agent_policy: Default::default(),
             agent_forwarding_config: None,
             legacy_agent_forwarding: None,
             encoding: String::new(),
