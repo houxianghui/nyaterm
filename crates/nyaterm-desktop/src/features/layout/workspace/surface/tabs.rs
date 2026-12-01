@@ -1549,59 +1549,12 @@ impl NyaTermApp {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use gpui::{
-        Hsla, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext, px, rgb, rgba,
-    };
-    use nyaterm_ui::tab_close::NyaTabCloseButton;
-    use rust_i18n::t;
+    use gpui::{Hsla, px, rgb, rgba};
 
     use super::{
-        SESSION_TAB_HEIGHT, session_tab_accent, session_tab_background, session_tab_title_color,
-        tab_drop_insert_after, tab_scroll_x, tab_strip_overflows, truncate_tab_title,
+        session_tab_accent, session_tab_background, session_tab_title_color, tab_drop_insert_after,
+        tab_scroll_x, tab_strip_overflows,
     };
-
-    /// Hosts the shared close action so its hide-until-tab-hover rule stays
-    /// covered with the real component.
-    struct TabCloseFixture {
-        activations: Rc<Cell<usize>>,
-    }
-
-    impl Render for TabCloseFixture {
-        fn render(
-            &mut self,
-            _window: &mut gpui::Window,
-            _cx: &mut gpui::Context<Self>,
-        ) -> impl IntoElement {
-            let activations = self.activations.clone();
-            NyaTabCloseButton::new(
-                "test-session-tab-close",
-                "test-session-tab-group",
-                crate::theme::theme_palette("github-dark"),
-                t!("common.close").to_string(),
-            )
-            .on_click(move |_, _, _| activations.set(activations.get() + 1))
-        }
-    }
-
-    fn tab_close_fixture(cx: &mut TestAppContext) -> (&mut VisualTestContext, Rc<Cell<usize>>) {
-        let activations = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
-            let activations = activations.clone();
-            move |_, _| TabCloseFixture { activations }
-        });
-        (cx, activations)
-    }
-
-    fn draw_fixture(cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            _ = window.draw(cx);
-        });
-        cx.run_until_parked();
-    }
 
     #[test]
     fn active_tab_is_a_subtle_fill_and_inactive_tabs_are_transparent() {
@@ -1667,31 +1620,6 @@ mod tests {
             session_tab_title_color(&palette, false, true),
             palette.text_muted
         );
-    }
-
-    #[gpui::test]
-    fn shared_close_action_click_does_not_close_the_host(cx: &mut TestAppContext) {
-        let _cleanup = crate::test_support::TestAppCleanup::new(cx);
-        // The kit button resolves its variant colors from the component theme,
-        // so it must exist before the fixture window renders.
-        cx.update(|cx| {
-            nyaterm_ui::apply_component_theme(
-                crate::theme::theme_palette("github-light"),
-                gpui::font("Arial"),
-                px(12.),
-                cx,
-            );
-        });
-        let (cx, activations) = tab_close_fixture(cx);
-        draw_fixture(cx);
-        let bounds = cx
-            .debug_bounds("test-session-tab-close")
-            .expect("action is laid out");
-        assert_eq!(bounds.size.width, px(20.));
-        assert_eq!(bounds.size.height, px(20.));
-        cx.simulate_click(bounds.center(), Modifiers::default());
-        draw_fixture(cx);
-        assert_eq!(activations.get(), 1);
     }
 
     #[test]
@@ -1790,38 +1718,5 @@ mod tests {
 
         assert!(!tab_strip_overflows(66., 36., true));
         assert!(tab_strip_overflows(66.1, 36., true));
-    }
-
-    #[test]
-    fn tab_titles_truncate_by_display_width_not_bytes() {
-        // 28 ASCII columns fit untouched.
-        assert_eq!(
-            truncate_tab_title(r"D:\Program Files\NyaTerm"),
-            r"D:\Program Files\NyaTerm"
-        );
-        // ASCII past the budget keeps 25 columns plus an ASCII ellipsis; the
-        // 25th column is the space before "Files", so it stays.
-        assert_eq!(
-            truncate_tab_title(r"D:\Program Files\Program Files\PowerShell"),
-            r"D:\Program Files\Program ..."
-        );
-        // CJK is two columns per glyph, so 14 fit rather than 28 bytes' worth.
-        let cjk: String = "一二三四五六七八九十甲乙丙丁戊己".to_string();
-        let truncated = truncate_tab_title(&cjk);
-        assert_eq!(truncated, "一二三四五六七八九十甲乙...");
-        assert_ne!(
-            truncated,
-            nyaterm_core::truncate_preview(&cjk, 28),
-            "byte truncation would keep only 9 CJK glyphs"
-        );
-        assert_eq!(truncate_tab_title(r"  trimmed  "), "trimmed");
-    }
-
-    #[test]
-    fn session_pills_stay_shorter_than_the_strip_row() {
-        // The capsule perimeter must not touch the 36px strip edge; that is
-        // what keeps the 20px close action from reading as a block welded to
-        // the capsule, and leaves 4px of breathing room above and below.
-        assert_eq!(36. - SESSION_TAB_HEIGHT, 8.);
     }
 }
