@@ -126,6 +126,12 @@ pub struct NyaPopover {
     appearance: bool,
     overlay_closable: bool,
     trigger_click: bool,
+    /// Toggle on press even while `open` says the surface is closed.
+    ///
+    /// The controlled `open` value is only as fresh as the last render, so a
+    /// press that follows an outside dismissal otherwise reads "already
+    /// closed" and does nothing.
+    trigger_opens_on_press: bool,
     on_open_change: Option<NyaPopoverOpenHandler>,
     on_click_outside: Option<NyaPopoverOutsideHandler>,
     dismissal_group: Option<NyaPopoverGroup>,
@@ -150,6 +156,7 @@ impl NyaPopover {
             appearance: true,
             overlay_closable: true,
             trigger_click: true,
+            trigger_opens_on_press: false,
             on_open_change: None,
             on_click_outside: None,
             dismissal_group: None,
@@ -200,6 +207,13 @@ impl NyaPopover {
     /// for hover-owned or otherwise externally controlled open state.
     pub fn trigger_click(mut self, enabled: bool) -> Self {
         self.trigger_click = enabled;
+        self
+    }
+
+    /// Treat a trigger press as "open" even when the controlled `open` value
+    /// still reports closed, so the press opens instead of toggling to closed.
+    pub fn trigger_opens_on_press(mut self, enabled: bool) -> Self {
+        self.trigger_opens_on_press = enabled;
         self
     }
 
@@ -271,11 +285,16 @@ impl RenderOnce for NyaPopover {
             .when(self.trigger_click, |this| {
                 this.on_mouse_down(MouseButton::Left, {
                     let state = state.clone();
+                    let trigger_opens_on_press = self.trigger_opens_on_press;
                     move |_, window, cx| {
                         cx.stop_propagation();
                         state.update(cx, |state, cx| {
                             state.set_open(open, cx);
-                            state.toggle_open(window, cx);
+                            if trigger_opens_on_press && !open {
+                                state.show(window, cx);
+                            } else {
+                                state.toggle_open(window, cx);
+                            }
                         });
                         cx.notify(parent_view_id);
                     }

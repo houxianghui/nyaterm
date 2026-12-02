@@ -11,7 +11,9 @@ use gpui::{
     SharedString, div, point, prelude::*, px, rgb, rgba, svg,
 };
 use nyaterm_ui::tab_close::NyaTabCloseButton;
-use nyaterm_ui::{NyaHoverCard, NyaPopoverAlign, NyaPopoverPlacement, radius_md, radius_pill};
+use nyaterm_ui::{
+    NyaHoverCard, NyaPopover, NyaPopoverAlign, NyaPopoverPlacement, radius_md, radius_pill,
+};
 use unicode_width::UnicodeWidthStr;
 
 use crate::features::NyaTermApp;
@@ -171,28 +173,6 @@ impl SessionTabStrip {
             });
         })
         .detach();
-    }
-}
-
-/// Which trailing menu the strip currently shows inline below its actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SessionStripInlineMenu {
-    OpenTabs,
-    NewSession,
-}
-
-impl SessionStripInlineMenu {
-    fn for_action(
-        (group_id, new_session_open, open_tabs_open): (Option<&str>, bool, bool),
-    ) -> Option<Self> {
-        if group_id.is_some() {
-            // Session panes only expose the new-session menu.
-            new_session_open.then_some(Self::NewSession)
-        } else if new_session_open {
-            Some(Self::NewSession)
-        } else {
-            open_tabs_open.then_some(Self::OpenTabs)
-        }
     }
 }
 
@@ -1203,43 +1183,16 @@ impl NyaTermApp {
         }
 
         // Tauri TabBar trailing chrome: optional open-tabs overflow menu + new session menu.
-        let open_tabs_menu = self.shell.open_tabs_menu_is_open()
-            && (group_id.is_none() || self.current_terminal_group() == group_id);
-        let new_session_anchor = group_id
-            .clone()
-            .map(NewSessionMenuAnchor::TerminalLeaf)
-            .unwrap_or(NewSessionMenuAnchor::MainTabStrip);
-        let new_session_menu = self.shell.new_session_menu_is_open_at(&new_session_anchor);
         let session_actions_bounds = Rc::new(Cell::new(gpui::Bounds::default()));
-        // The menu content is mounted always but shown inline only when open.
-        // A keyed popover that renders its panel lazily leaves the trigger
-        // row without a glyph after a remount, so the trigger lives here and
-        // the panel is positioned under it by the strip's own preview.
-        let inline_menu = match SessionStripInlineMenu::for_action((
-            group_id.as_deref(),
-            new_session_menu,
-            open_tabs_menu,
-        )) {
-            Some(kind) if new_session_menu => Some((
-                kind,
-                self.render_new_session_menu(group_id.as_deref().unwrap_or("main"), cx)
-                    .into_any_element(),
-            )),
-            Some(_) => Some((
-                SessionStripInlineMenu::OpenTabs,
-                self.render_open_tabs_menu_for_group(group_id.as_deref(), cx)
-                    .into_any_element(),
-            )),
-            None => None,
-        };
         let open_tabs_label = t!("terminal.openTabs").to_string();
         let new_session_label = t!("terminal.newSession").to_string();
         let tab_strip_has_overflow = self.shell.session_tab_strip_has_overflow();
         let show_open_tabs_menu = if group_id.is_some() {
-            session_count > 1 || open_tabs_menu
+            session_count > 1 || self.shell.open_tabs_menu_is_open()
         } else {
-            tab_strip_has_overflow || open_tabs_menu
+            tab_strip_has_overflow || self.shell.open_tabs_menu_is_open()
         };
+        let strip_key = group_id.as_deref().unwrap_or("main").to_string();
 
         // Trailing actions live in their own cell, separated from the tabs by a
         // single divider, and inset from the workspace edge so the last button
@@ -1265,10 +1218,14 @@ impl NyaTermApp {
             });
 
         if show_open_tabs_menu {
-            let open_tabs_trigger = div()
+            // The popover owns the open state and toggles it on the trigger's
+            // own press, so the menu opens from the click itself instead of
+            // being keyed off app state that an overlay press could clear.
+            let open = self.shell.open_tabs_menu_is_open()
+                && (group_id.is_none() || self.current_terminal_group() == group_id);
+            let trigger = div()
                 .id(SharedString::from(format!(
-                    "workspace-open-tabs-menu-{}",
-                    group_id.as_deref().unwrap_or("main")
+                    "workspace-open-tabs-menu-{strip_key}"
                 )))
                 .debug_selector(|| "workspace-open-tabs-menu".to_string())
                 .size(px(SESSION_TAB_ACTION_GLYPH_CELL))
@@ -1280,20 +1237,19 @@ impl NyaTermApp {
                 .child(
                     div()
                         .id(SharedString::from(format!(
-                            "workspace-open-tabs-glyph-{}",
-                            group_id.as_deref().unwrap_or("main")
+                            "workspace-open-tabs-glyph-{strip_key}"
                         )))
                         .size_full()
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded(radius_pill())
-                        .bg(if open_tabs_menu {
+                        .bg(if open {
                             self.shell_surface_color(palette.hover)
                         } else {
                             rgba(0x00000000)
                         })
-                        .text_color(if open_tabs_menu {
+                        .text_color(if open {
                             rgb(palette.text)
                         } else {
                             rgb(palette.text_muted)
@@ -1308,31 +1264,44 @@ impl NyaTermApp {
                 )
                 .tooltip(move |window, cx| {
                     nyaterm_ui::NyaTooltip::new(open_tabs_label.clone()).build(window, cx)
-                })
-                .on_click(cx.listener({
-                    let open_tabs_group = group_id.clone();
-                    move |this, _, window, cx| {
-                        if !this.shell.open_tabs_menu_is_open() {
-                            if let Some(group) = &open_tabs_group
-                                && let Some((_, Some(tab))) = this.shell.terminal_group_tabs(group)
-                            {
-                                this.select_session(tab, cx);
-                            }
-                            this.toggle_open_tabs_menu(cx);
-                        } else {
-                            this.close_open_tabs_menu(cx);
-                            this.focus_active_workspace_surface(window, cx);
+                });
+            let open_tabs_group = group_id.clone();
+            session_actions = session_actions.child(
+                NyaPopover::new(
+                    SharedString::from(format!("workspace-open-tabs-popover-{strip_key}")),
+                    trigger,
+                    self.render_open_tabs_menu_for_group(group_id.as_deref(), cx),
+                )
+                .placement(NyaPopoverPlacement::Bottom)
+                .align(NyaPopoverAlign::End)
+                .offset(px(4.))
+                .appearance(false)
+                .trigger_click(true)
+                .trigger_opens_on_press(true)
+                .open(open)
+                .on_open_change(cx.listener(move |this, next, window, cx| {
+                    if *next {
+                        if let Some(group) = &open_tabs_group
+                            && let Some((_, Some(tab))) = this.shell.terminal_group_tabs(group)
+                        {
+                            this.select_session(tab, cx);
                         }
+                        this.toggle_open_tabs_menu(cx);
+                    } else {
+                        this.close_open_tabs_menu(cx);
+                        this.focus_active_workspace_surface(window, cx);
                     }
-                }));
-            session_actions = session_actions.child(open_tabs_trigger);
+                })),
+            );
         }
-        let new_session_group = group_id.clone();
-
+        let new_session_anchor = group_id
+            .clone()
+            .map(NewSessionMenuAnchor::TerminalLeaf)
+            .unwrap_or(NewSessionMenuAnchor::MainTabStrip);
+        let new_session_open = self.shell.new_session_menu_is_open_at(&new_session_anchor);
         let new_session_trigger = div()
             .id(SharedString::from(format!(
-                "workspace-new-session-menu-{}",
-                new_session_group.as_deref().unwrap_or("main")
+                "workspace-new-session-menu-{strip_key}"
             )))
             .debug_selector(|| "workspace-new-session-menu".to_string())
             .size(px(SESSION_TAB_ACTION_GLYPH_CELL))
@@ -1346,15 +1315,14 @@ impl NyaTermApp {
             .child(
                 div()
                     .id(SharedString::from(format!(
-                        "workspace-new-session-glyph-{}",
-                        new_session_group.as_deref().unwrap_or("main")
+                        "workspace-new-session-glyph-{strip_key}"
                     )))
                     .size_full()
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(radius_pill())
-                    .bg(if new_session_menu {
+                    .bg(if new_session_open {
                         self.shell_surface_color(palette.hover)
                     } else {
                         rgba(0x00000000)
@@ -1370,17 +1338,31 @@ impl NyaTermApp {
             )
             .tooltip(move |window, cx| {
                 nyaterm_ui::NyaTooltip::new(new_session_label.clone()).build(window, cx)
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
+            });
+        let new_session_anchor = new_session_anchor.clone();
+        session_actions = session_actions.child(
+            NyaPopover::new(
+                SharedString::from(format!("workspace-new-session-popover-{strip_key}")),
+                new_session_trigger,
+                self.render_new_session_menu(group_id.as_deref().unwrap_or("main"), cx),
+            )
+            .placement(NyaPopoverPlacement::Bottom)
+            .align(NyaPopoverAlign::End)
+            .offset(px(4.))
+            .appearance(false)
+            .trigger_click(true)
+            .trigger_opens_on_press(true)
+            .open(new_session_open)
+            .on_open_change(cx.listener(move |this, next, window, cx| {
                 let anchor = new_session_anchor.clone();
-                if this.shell.new_session_menu_is_open_at(&anchor) {
+                if *next {
+                    this.open_new_session_menu(anchor, cx);
+                } else {
                     this.close_new_session_menu(cx);
                     this.focus_active_workspace_surface(window, cx);
-                } else {
-                    this.open_new_session_menu(anchor, cx);
                 }
-            }));
-        session_actions = session_actions.child(new_session_trigger);
+            })),
+        );
 
         let measure_flat_strip = group_id.is_none();
         let tracked_app = cx.weak_entity();
@@ -1453,32 +1435,6 @@ impl NyaTermApp {
             .bg(self.shell_surface_color(palette.surface))
             .border_b_1()
             .border_color(rgb(palette.border))
-            // Menus are positioned from the measured trigger instead of a
-            // keyed popover: the popover mounts the trigger lazily after the
-            // panel opens, which dropped the trigger glyph on remount.
-            .when_some(inline_menu, |this, (kind, menu)| {
-                let kind_id = match kind {
-                    SessionStripInlineMenu::OpenTabs => "open-tabs",
-                    SessionStripInlineMenu::NewSession => "new-session",
-                };
-                let mut panel = div()
-                    .id(SharedString::from(format!(
-                        "workspace-strip-menu-{kind_id}-{}",
-                        group_id.as_deref().unwrap_or("main")
-                    )))
-                    .debug_selector(move || format!("workspace-strip-menu-{kind_id}"))
-                    .absolute()
-                    .top(px(36.))
-                    .right(px(0.))
-                    .occlude()
-                    .child(menu);
-                if kind == SessionStripInlineMenu::OpenTabs {
-                    panel = panel.on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    });
-                }
-                this.relative().child(panel)
-            })
             .child(tab_strip_viewport)
             .child(session_actions)
             .into_any_element()
