@@ -724,8 +724,13 @@ impl NyaTermApp {
                 div()
                     .id(SharedString::from(format!("session-tab-pill-{session_id}")))
                     .h(px(SESSION_TAB_HEIGHT))
+                    // The pill fills the 118–236 range instead of sizing to
+                    // its content: a content-sized pill lets a long title
+                    // widen past the max and push the close action out of the
+                    // strip's clipped viewport.
                     .min_w_0()
-                    .flex_1()
+                    .w_full()
+                    .flex_none()
                     .rounded(radius_pill())
                     .pl_3()
                     .pr_2()
@@ -797,7 +802,13 @@ impl NyaTermApp {
                             hover_card,
                         )
                         .placement(NyaPopoverPlacement::Bottom)
-                        .align(NyaPopoverAlign::Start),
+                        .align(NyaPopoverAlign::Start)
+                        // Without this the hover-card host defaults to
+                        // `flex_none`, so the capsule sees the whole title as
+                        // fixed width: it never shrinks, `text_ellipsis` never
+                        // fires, and the close action is pushed past the
+                        // capsule's clipped edge.
+                        .flexible_trigger(),
                     )
                     .when(has_unread && !is_active, |this| {
                         this.child(div().size(px(7.)).rounded_full().bg(rgb(palette.warning)))
@@ -1277,7 +1288,6 @@ impl NyaTermApp {
                 .offset(px(4.))
                 .appearance(false)
                 .trigger_click(true)
-                .trigger_opens_on_press(true)
                 .open(open)
                 .on_open_change(cx.listener(move |this, next, window, cx| {
                     if *next {
@@ -1339,7 +1349,7 @@ impl NyaTermApp {
             .tooltip(move |window, cx| {
                 nyaterm_ui::NyaTooltip::new(new_session_label.clone()).build(window, cx)
             });
-        let new_session_anchor = new_session_anchor.clone();
+        let anchor = new_session_anchor.clone();
         session_actions = session_actions.child(
             NyaPopover::new(
                 SharedString::from(format!("workspace-new-session-popover-{strip_key}")),
@@ -1351,12 +1361,10 @@ impl NyaTermApp {
             .offset(px(4.))
             .appearance(false)
             .trigger_click(true)
-            .trigger_opens_on_press(true)
             .open(new_session_open)
             .on_open_change(cx.listener(move |this, next, window, cx| {
-                let anchor = new_session_anchor.clone();
                 if *next {
-                    this.open_new_session_menu(anchor, cx);
+                    this.open_new_session_menu(anchor.clone(), cx);
                 } else {
                     this.close_new_session_menu(cx);
                     this.focus_active_workspace_surface(window, cx);

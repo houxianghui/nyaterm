@@ -86,13 +86,15 @@ impl RenderOnce for NyaTabCloseButton {
         // Flat tabs paint no surface of their own, so the action needs a
         // visible tint; capsules with a fill only need the glyph to darken.
         let hover_surface = || gpui::rgba((palette.text << 8) | 0x1a);
-        Button::new(self.id)
+        let button = Button::new(self.id)
             .debug_selector(move || debug_id.to_string())
             .ghost()
             .size(px(20.))
             .p_0()
             .border_0()
             .rounded(radius_pill())
+            // The tab's flex row owns the space; this fixed target stays
+            // outside taffy sizing so the title is the only item that shrinks.
             .flex_none()
             .group(close_group.clone())
             .accessibility_label(self.tooltip.clone())
@@ -166,6 +168,7 @@ impl RenderOnce for NyaTabCloseButton {
                 if let Some(on_click) = &self.on_click {
                     on_click(event, window, cx);
                 }
-            })
+            });
+        button
     }
 }

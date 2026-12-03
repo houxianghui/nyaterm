@@ -254,6 +254,7 @@ impl RenderOnce for NyaPopover {
 
         let id: gpui::ElementId = self.id.clone().into();
         let state = window.use_keyed_state(id.clone(), cx, |_, cx| PopoverState::new(false, cx));
+        let previous_open = state.read(cx).is_open();
         state.update(cx, |state, cx| {
             state.set_on_open_change(self.on_open_change.clone());
             if let Some(open) = self.open {
@@ -265,6 +266,16 @@ impl RenderOnce for NyaPopover {
             NyaPopoverAnchorState::default()
         });
         let open = state.read(cx).is_open();
+        // A controlled popover can be closed from outside (an outside press,
+        // Escape, or the caller's own state). The keyed state would otherwise
+        // keep reporting the last controlled value, so report the flip once
+        // for callers that act on dismissal.
+        if open != previous_open
+            && let Some(handler) = self.on_open_change.as_ref()
+        {
+            let open = open;
+            handler(&open, window, cx);
+        }
         anchor_state.update(cx, |anchor, _| {
             anchor.open = open;
             if !open {
@@ -417,7 +428,10 @@ impl NyaPopover {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use gpui::{
         Anchor, Context, InteractiveElement as _, IntoElement as _, Modifiers, ParentElement as _,
@@ -690,6 +704,73 @@ mod tests {
         draw(cx);
         assert_eq!(outside_clicks.get(), 1);
         assert!(cx.debug_bounds("dismiss-side-popover-content").is_none());
+    }
+
+    /// The caller can close a controlled popover by flipping its own state
+    /// (dismissal, Escape, another menu opening). The keyed popover state does
+    /// not observe that flip on its own, so the render pass has to report it;
+    /// otherwise `on_open_change` never tells the caller the menu closed and
+    /// the next trigger press toggles a surface still marked open.
+    #[gpui::test]
+    fn controlled_popover_reports_an_external_close(cx: &mut TestAppContext) {
+        struct ControlledFixture {
+            open: bool,
+            changes: Rc<RefCell<Vec<bool>>>,
+        }
+
+        impl Render for ControlledFixture {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let changes = self.changes.clone();
+                div().size_full().child(
+                    NyaPopover::new(
+                        "controlled-popover",
+                        div()
+                            .debug_selector(|| "controlled-popover-trigger".into())
+                            .w(px(100.))
+                            .h(px(32.)),
+                        div()
+                            .debug_selector(|| "controlled-popover-content".into())
+                            .w(px(160.))
+                            .h(px(96.)),
+                    )
+                    .placement(NyaPopoverPlacement::Bottom)
+                    .appearance(false)
+                    // The caller owns the state; the trigger does not toggle it.
+                    .trigger_click(false)
+                    .open(self.open)
+                    .on_open_change(move |open, _, _| changes.borrow_mut().push(*open)),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view({
+            let changes = changes.clone();
+            move |_, _| ControlledFixture {
+                open: true,
+                changes,
+            }
+        });
+        let cx: &mut VisualTestContext = cx;
+        draw(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("controlled-popover-content").is_some());
+
+        view.update(cx, |this, cx| {
+            this.open = false;
+            cx.notify();
+        });
+        draw(cx);
+
+        assert!(cx.debug_bounds("controlled-popover-content").is_none());
+        // The first call is the initial controlled open; the second is the
+        // external close the caller needs to see.
+        assert_eq!(*changes.borrow(), vec![true, false]);
     }
 
     #[gpui::test]
