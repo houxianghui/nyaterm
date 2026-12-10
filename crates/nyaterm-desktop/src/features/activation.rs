@@ -247,7 +247,7 @@ impl NyaTermApp {
                     config.name.clone(),
                     SessionLaunchConfig::Local(config),
                     None,
-                    AiExecutionProfile::Posix,
+                    AiExecutionProfile::Auto,
                     Default::default(),
                     cx,
                 );

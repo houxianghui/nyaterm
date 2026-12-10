@@ -590,7 +590,13 @@ fn shared_entry_routes_native_codex_claude_and_external_calls_on_a_hidden_termin
         .unwrap();
     cx.update_entity(&app, |app, _| {
         let mut metadata = app.session.metadata("visible").unwrap().clone();
-        metadata.ai_execution_profile = AiExecutionProfile::Powershell;
+        // Local connections saved by older builds persist Posix even when the
+        // executable is PowerShell. Resolution must repair that stale default.
+        metadata.ai_execution_profile = AiExecutionProfile::Posix;
+        let crate::models::SessionLaunchConfig::Local(config) = &mut metadata.launch_config else {
+            panic!("visible fixture should use a local launch config");
+        };
+        config.shell_path = Some("powershell.exe".into());
         app.session
             .register_session_metadata(&powershell.id, metadata);
     });
@@ -1202,7 +1208,10 @@ fn sql_session_profile_tracks_entry_and_exit_and_blocks_background(cx: &mut gpui
     let app = app_with_visible_local_session(cx, directory.path(), "sql");
     cx.update_entity(&app, |app, cx| {
         for launch in [
-            SessionLaunchConfig::Local(LocalSessionConfig::default()),
+            SessionLaunchConfig::Local(LocalSessionConfig {
+                shell_path: Some("bash".into()),
+                ..LocalSessionConfig::default()
+            }),
             SessionLaunchConfig::Ssh(Box::default()),
             SessionLaunchConfig::Telnet(TelnetSessionConfig::default()),
         ] {
@@ -1402,6 +1411,19 @@ fn network_session_profile_and_background_policy_are_shared(cx: &mut gpui::TestA
             AiExecutionProfile::Posix
         );
         assert!(app.validate_ai_background_execution("ssh").is_ok());
+
+        // Older SSH connections persist Posix. The prompt must reach the SSH
+        // resolver even though Posix is not Auto.
+        app.terminal
+            .seed_session_view("ssh".into(), "PS C:\\Users\\hou> ".into(), "UTF-8");
+        app.session
+            .metadata_mut("ssh")
+            .unwrap()
+            .ai_execution_profile = AiExecutionProfile::Posix;
+        assert_eq!(
+            app.ai_execution_profile_for_session("ssh"),
+            AiExecutionProfile::Powershell
+        );
     });
 }
 

@@ -1,7 +1,10 @@
 //! Lightweight CLI prompt hints. Nested SQL clients cannot run shell wrappers.
 
 use crate::AiExecutionProfile;
+use crate::agent_capture::resolve_shell_capture_profile;
+use crate::completion::types::ShellDialect;
 use crate::sql_cli_prompt::{looks_like_sql_prompt, resolve_sql_execution_profile};
+use crate::terminal::shell_prompt::classify_shell_prompt;
 
 /// Device hints override Auto; SQL clients suspend even an explicit shell dialect.
 pub fn resolve_ssh_execution_profile(
@@ -9,13 +12,42 @@ pub fn resolve_ssh_execution_profile(
     network_device: bool,
     output: &str,
 ) -> AiExecutionProfile {
+    let prompt = shell_prompt_execution_profile(output);
+    resolve_ssh_execution_profile_with_prompt(configured, network_device, output, prompt)
+}
+
+/// Variant for callers that can only trust prompt text from the target session's
+/// own view; `prompt` is `None` when that view is unavailable.
+pub fn resolve_ssh_execution_profile_with_prompt(
+    configured: AiExecutionProfile,
+    network_device: bool,
+    output: &str,
+    prompt: Option<AiExecutionProfile>,
+) -> AiExecutionProfile {
     let configured = resolve_sql_execution_profile(configured, output);
-    if configured != AiExecutionProfile::Auto {
-        configured
-    } else if network_device || looks_like_network_cli_prompt(output) {
-        AiExecutionProfile::SendOnly
-    } else {
-        AiExecutionProfile::Posix
+    match configured {
+        AiExecutionProfile::Auto if network_device || looks_like_network_cli_prompt(output) => {
+            AiExecutionProfile::SendOnly
+        }
+        AiExecutionProfile::Auto | AiExecutionProfile::Posix => {
+            resolve_shell_capture_profile(configured, None, prompt)
+        }
+        other => other,
+    }
+}
+
+/// Returns the shell dialect indicated by the last complete prompt. Prompt
+/// evidence also covers a child shell started inside the launched one.
+pub fn shell_prompt_execution_profile(output: &str) -> Option<AiExecutionProfile> {
+    let mut line = PromptLine::default();
+    line.feed(tail_chars(output, 4096));
+    let prompt = classify_shell_prompt(line.text().trim())?;
+    match prompt.dialect {
+        Some(ShellDialect::PowerShell) => Some(AiExecutionProfile::Powershell),
+        Some(ShellDialect::Cmd) => Some(AiExecutionProfile::Cmd),
+        Some(ShellDialect::Fish) => Some(AiExecutionProfile::SendOnly),
+        Some(ShellDialect::Bash | ShellDialect::Zsh) | None => Some(AiExecutionProfile::Posix),
+        Some(ShellDialect::Unknown) => None,
     }
 }
 
@@ -240,6 +272,7 @@ fn is_device_context_token(token: &str) -> bool {
 mod tests {
     use super::{
         looks_like_network_cli_prompt, resolve_ssh_execution_profile,
+        resolve_ssh_execution_profile_with_prompt, shell_prompt_execution_profile,
         ssh_allows_background_execution,
     };
     use crate::{AiExecutionProfile, build_agent_capture_command};
@@ -355,5 +388,57 @@ mod tests {
         assert!(!looks_like_network_cli_prompt(
             "<Switch>\nCopyright (c) 2020"
         ));
+    }
+
+    #[test]
+    fn windows_prompts_select_powershell_or_cmd_instead_of_posix() {
+        for (prompt, expected) in [
+            ("PS C:\\Users\\hou> ", AiExecutionProfile::Powershell),
+            (
+                "\u{1b}[32mPS C:\\Users\\hou>\u{1b}[0m ",
+                AiExecutionProfile::Powershell,
+            ),
+            ("C:\\Users\\hou> ", AiExecutionProfile::Cmd),
+        ] {
+            for configured in [AiExecutionProfile::Auto, AiExecutionProfile::Posix] {
+                assert_eq!(
+                    resolve_ssh_execution_profile(configured, false, prompt),
+                    expected,
+                    "prompt={prompt:?}, configured={configured:?}"
+                );
+            }
+        }
+        assert_eq!(
+            resolve_ssh_execution_profile(AiExecutionProfile::Auto, false, "user@host:~$ "),
+            AiExecutionProfile::Posix
+        );
+        assert_eq!(
+            shell_prompt_execution_profile("user@host:~$ "),
+            Some(AiExecutionProfile::Posix)
+        );
+        for explicit in [
+            AiExecutionProfile::Powershell,
+            AiExecutionProfile::Cmd,
+            AiExecutionProfile::SendOnly,
+            AiExecutionProfile::Disabled,
+        ] {
+            assert_eq!(
+                resolve_ssh_execution_profile(explicit, false, "PS C:\\Users\\hou> "),
+                explicit
+            );
+        }
+        assert_eq!(
+            resolve_ssh_execution_profile_with_prompt(AiExecutionProfile::Posix, false, "", None),
+            AiExecutionProfile::Posix
+        );
+        assert_eq!(
+            resolve_ssh_execution_profile_with_prompt(
+                AiExecutionProfile::Auto,
+                false,
+                "",
+                Some(AiExecutionProfile::Powershell)
+            ),
+            AiExecutionProfile::Powershell
+        );
     }
 }

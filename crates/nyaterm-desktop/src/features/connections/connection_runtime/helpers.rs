@@ -701,7 +701,7 @@ pub(super) fn build_saved_connection_from_editor(
                 shell_path,
                 shell_args: editor.shell_args.trim().to_string(),
                 working_dir: non_empty_optional(&editor.working_dir),
-                ai_execution_profile: AiExecutionProfile::Posix,
+                ai_execution_profile: AiExecutionProfile::Auto,
                 encoding: editor_encoding_to_saved(&editor.encoding),
                 dynamic_tab_title: editor.dynamic_tab_title,
             }

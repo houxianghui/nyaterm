@@ -1,8 +1,10 @@
 use std::time::Duration;
 
 use gpui::Context;
+use nyaterm_core::agent_capture::resolve_shell_capture_profile;
 use nyaterm_core::network_cli_prompt::{
-    resolve_ssh_execution_profile, ssh_allows_background_execution,
+    resolve_ssh_execution_profile_with_prompt, shell_prompt_execution_profile,
+    ssh_allows_background_execution,
 };
 use nyaterm_core::sql_cli_prompt::resolve_sql_execution_profile;
 use nyaterm_core::{
@@ -257,17 +259,48 @@ impl NyaTermApp {
         } else {
             configured
         };
-        if configured != AiExecutionProfile::Auto {
+        let prompt = self
+            .terminal_prompt_tail_for_session(session_id)
+            .and_then(shell_prompt_execution_profile);
+        if self
+            .session
+            .session_info(session_id)
+            .is_some_and(|session| session.kind == SessionKind::LocalPty)
+            && !self.session.is_disconnected(session_id)
+            && let Some(crate::models::SessionLaunchConfig::Local(config)) = self
+                .session
+                .metadata(session_id)
+                .map(|metadata| &metadata.launch_config)
+        {
+            let default_shell_path = nyaterm_transport::default_local_shell_path();
+            let shell_path = config
+                .shell_path
+                .as_deref()
+                .filter(|path| !path.trim().is_empty())
+                .or_else(|| {
+                    (configured == AiExecutionProfile::Auto).then_some(default_shell_path.as_str())
+                });
+            return resolve_shell_capture_profile(configured, shell_path, prompt);
+        }
+        let ssh_session = self
+            .session
+            .session_info(session_id)
+            .filter(|_| !self.session.is_disconnected(session_id))
+            .is_some_and(|session| matches!(session.kind, SessionKind::Ssh | SessionKind::Mosh));
+        if configured != AiExecutionProfile::Auto
+            && !(configured == AiExecutionProfile::Posix && ssh_session)
+        {
             return configured;
         }
         self.session
             .session_info(session_id)
             .filter(|_| !self.session.is_disconnected(session_id))
             .map(|session| match session.kind {
-                SessionKind::Mosh | SessionKind::Ssh => resolve_ssh_execution_profile(
+                SessionKind::Mosh | SessionKind::Ssh => resolve_ssh_execution_profile_with_prompt(
                     configured,
                     self.ssh_session_is_configured_network_device(session_id),
                     self.terminal_buffer_tail_for_session(session_id),
+                    prompt,
                 ),
                 SessionKind::LocalPty | SessionKind::Telnet | SessionKind::RawTcp => {
                     AiExecutionProfile::Posix

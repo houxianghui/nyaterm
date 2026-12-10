@@ -654,6 +654,18 @@ impl NyaTermApp {
             .unwrap_or(self.terminal.view.output.as_str())
     }
 
+    /// Prompt evidence for shell detection must never come from another
+    /// session's active view. `None` means the target has no own output view.
+    pub(in crate::features) fn terminal_prompt_tail_for_session(
+        &self,
+        session_id: &str,
+    ) -> Option<&str> {
+        if let Some(view) = self.terminal.view.views.get(session_id) {
+            return Some(view.output.as_str());
+        }
+        (self.session.active_id() == Some(session_id)).then_some(self.terminal.view.output.as_str())
+    }
+
     pub(in crate::features) fn terminal_snapshot_for_session(
         &self,
         session_id: Option<&str>,

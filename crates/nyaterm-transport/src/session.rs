@@ -100,7 +100,7 @@ pub(crate) fn utf8_env_or(name: &str, fallback: &str) -> String {
 }
 
 #[cfg(windows)]
-pub(crate) fn default_local_shell_path() -> String {
+pub fn default_local_shell_path() -> String {
     std::env::var("COMSPEC")
         .ok()
         .filter(|path| !path.trim().is_empty())
@@ -108,7 +108,7 @@ pub(crate) fn default_local_shell_path() -> String {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn default_local_shell_path() -> String {
+pub fn default_local_shell_path() -> String {
     std::env::var("SHELL")
         .ok()
         .filter(|path| !path.trim().is_empty())

@@ -252,7 +252,7 @@ impl NyaTermApp {
             name,
             SessionLaunchConfig::Local(config),
             None,
-            AiExecutionProfile::Posix,
+            AiExecutionProfile::Auto,
             SavedConnectionStartOptions::default(),
             cx,
         );

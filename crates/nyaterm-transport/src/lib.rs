@@ -56,7 +56,7 @@ mod transport_io;
 #[cfg(test)]
 use transport_io::remap_del_to_bs;
 mod session;
-use session::default_local_shell_path;
+pub use session::default_local_shell_path;
 mod ssh_worker;
 #[cfg(test)]
 use ssh_worker::drain_deferred_ssh_open_commands;
