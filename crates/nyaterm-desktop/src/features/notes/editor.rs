@@ -1,8 +1,11 @@
+use crate::app_shell::DesktopControllerGlobal;
+use nyaterm_core::models::notes::editor_preferences::NotesEditorPreferences;
 use nyaterm_notes_gpui::editor::{
-    EditorAction, EditorActionHandler, MarkdownCommand, NoteViewMode, SaveStatus, ToolbarLayout,
-    markdown_edit,
+    EditorAction, EditorActionHandler, MarkdownCommand, NoteToolbarView, NoteViewMode, SaveStatus,
+    ToolbarLayout, markdown_edit,
 };
-use nyaterm_notes_gpui::editor::{ceil_char_boundary, floor_char_boundary};
+use nyaterm_notes_gpui::formatting::{FormatState, FormattingState, formatting_state};
+use nyaterm_ui::document_editor::{NyaDocumentEdit, NyaDocumentViewportChanged};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,10 +31,18 @@ use crate::features::{
     },
 };
 
+mod navigation;
+mod navigation_view;
 mod runbook;
+
+use navigation::{NoteNavigationState, NoteSurface};
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(800);
 
+#[cfg(test)]
+mod native_probe;
+#[cfg(test)]
+mod navigation_tests;
 #[cfg(test)]
 mod preview_tests;
 
@@ -73,6 +84,15 @@ fn external_note_action(
     }
 }
 
+/// Why a note editor cannot close without a decision. Clean editors never
+/// reach this; only local edits that cannot be written normally do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoteCloseBlock {
+    Deleted,
+    Conflict,
+    Failed,
+}
+
 fn event_revision_for_note(event: &NotesCatalogEvent, note_id: &str) -> Option<Option<u64>> {
     match event {
         NotesCatalogEvent::NoteUpserted { id, revision } if id == note_id => Some(Some(*revision)),
@@ -90,7 +110,10 @@ pub(super) struct NoteEditor {
     pub(super) note: NoteDocument,
     editor: Entity<NyaDocumentEditorState>,
     title: Entity<NyaInputState>,
-    mode: NoteViewMode,
+    layout: NotesEditorPreferences,
+    formatting_cache: Option<(u64, std::ops::Range<usize>, FormattingState)>,
+    navigation: NoteNavigationState,
+    _viewport_subscription: Subscription,
     markdown_preview: NyaTextState,
     _preview_subscription: Subscription,
     status: SaveStatus,
@@ -98,6 +121,7 @@ pub(super) struct NoteEditor {
     saving: bool,
     save_again: bool,
     close_requested: bool,
+    close_prompt_open: bool,
     batch_close: bool,
     close_approved: Option<u64>,
     edit_generation: u64,
@@ -118,6 +142,7 @@ impl NoteEditor {
         self.debounce = None;
         self.save_again = false;
         self.close_requested = false;
+        self.close_prompt_open = false;
         self.run.invalidate();
     }
 
@@ -128,7 +153,10 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) {
         use crate::features::layout::title_bar::definition::TitleMenuCommand;
-        if self.mode == NoteViewMode::Preview {
+        if self.layout.mode == NoteViewMode::Preview
+            || (self.layout.mode == NoteViewMode::Split
+                && self.navigation.driver == NoteSurface::Preview)
+        {
             match command {
                 TitleMenuCommand::TerminalCopy => {
                     let text = self.markdown_preview.selected_text(cx);
@@ -141,10 +169,12 @@ impl NoteEditor {
                     self.markdown_preview.select_all(cx);
                     return;
                 }
-                _ => self.mode = NoteViewMode::Split,
+                _ => self.layout.mode = NoteViewMode::Split,
             }
         }
-        self.focus(window, cx);
+        self.navigation.driver = NoteSurface::Source;
+        self.editor
+            .update(cx, |editor, cx| editor.focus(window, cx));
         match command {
             TitleMenuCommand::TerminalCopy => {
                 window.dispatch_action(Box::new(nyaterm_ui::NyaCopy), cx)
@@ -164,8 +194,15 @@ impl NoteEditor {
     }
 
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| editor.focus(window, cx));
+        if self.layout.mode == NoteViewMode::Preview
+            || (self.layout.mode == NoteViewMode::Split
+                && self.navigation.driver == NoteSurface::Preview)
+        {
+            self.markdown_preview.focus(window, cx);
+        } else {
+            self.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
     }
 
     pub(super) fn blocks_export(&self) -> bool {
@@ -188,9 +225,26 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| NyaDocumentEditorState::new(window, cx, note.markdown.clone()));
+        let layout = cx
+            .try_global::<DesktopControllerGlobal>()
+            .map(|global| global.0.read(cx).notes_editor_preferences())
+            .unwrap_or_default();
+        let editor = cx.new(|cx| {
+            let mut state =
+                NyaDocumentEditorState::new_source(window, cx, note.markdown.clone(), "markdown");
+            state.track_viewport_changes(true, cx);
+            state
+        });
+        let viewport_subscription =
+            cx.subscribe(&editor, |this, _, _: &NyaDocumentViewportChanged, cx| {
+                this.observe_navigation(cx);
+            });
         let markdown_preview = NyaTextState::new(NyaTextFormat::Markdown, &note.markdown, cx);
-        let preview_subscription = markdown_preview.observe_layout(cx, |_, cx| cx.notify());
+        markdown_preview.enable_markdown_navigation(cx);
+        let preview_subscription = markdown_preview.observe_layout(cx, |this, cx| {
+            this.observe_navigation(cx);
+            cx.notify();
+        });
         let title = cx.new(|cx| NyaInputState::new(cx, note.title.clone()).max_chars(Some(120)));
         let editor_subscription = cx.subscribe(
             &editor,
@@ -211,7 +265,7 @@ impl NoteEditor {
                         this.save_now(false, cx);
                     }
                 }
-                NyaDocumentEditorEvent::Updated => {}
+                NyaDocumentEditorEvent::Updated => cx.notify(),
             },
         );
         let title_subscription =
@@ -244,10 +298,7 @@ impl NoteEditor {
                     this.status = SaveStatus::Conflict;
                     cx.notify();
                 }
-                ExternalNoteAction::Deleted => {
-                    this.status = SaveStatus::Deleted;
-                    cx.notify();
-                }
+                ExternalNoteAction::Deleted => this.mark_document_deleted(cx),
                 ExternalNoteAction::None => {}
             }
         });
@@ -263,7 +314,16 @@ impl NoteEditor {
             note,
             editor,
             title,
-            mode: NoteViewMode::Split,
+            layout,
+            formatting_cache: None,
+            navigation: {
+                let mut navigation = NoteNavigationState::new(cx.focus_handle(), cx.focus_handle());
+                if layout.mode == NoteViewMode::Preview {
+                    navigation.driver = NoteSurface::Preview;
+                }
+                navigation
+            },
+            _viewport_subscription: viewport_subscription,
             markdown_preview,
             _preview_subscription: preview_subscription,
             status: SaveStatus::Saved,
@@ -271,6 +331,7 @@ impl NoteEditor {
             saving: false,
             save_again: false,
             close_requested: false,
+            close_prompt_open: false,
             batch_close: false,
             close_approved: None,
             edit_generation: 0,
@@ -288,11 +349,18 @@ impl NoteEditor {
         if !self.markdown_preview.matches_source(&self.note.markdown) {
             self.has_executable_code =
                 nyaterm_notes_gpui::runbook::has_executable_code(&self.note.markdown);
+            self.navigation.invalidate_document();
             self.markdown_preview.set_text(&self.note.markdown, cx);
         }
     }
 
     fn mark_dirty_without_debounce(&mut self) {
+        // A missing document cannot be written. Keeping the editor read-only
+        // prevents edits; this guard also blocks any stray blur/IME event from
+        // starting an autosave loop against a deleted note id.
+        if self.status == SaveStatus::Deleted {
+            return;
+        }
         self.run.invalidate();
         self.close_approved = None;
         self.dirty = true;
@@ -304,6 +372,9 @@ impl NoteEditor {
     }
 
     fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.status == SaveStatus::Deleted {
+            return;
+        }
         let app = self.app.clone();
         cx.defer(move |cx| {
             let _ = app.update(cx, |_, cx| cx.notify());
@@ -321,7 +392,7 @@ impl NoteEditor {
         cx.notify();
     }
 
-    fn save_now(&mut self, force: bool, cx: &mut Context<Self>) {
+    pub(super) fn save_now(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.batch_close && self.close_approved == Some(self.edit_generation) {
             return;
         }
@@ -333,6 +404,15 @@ impl NoteEditor {
         if !self.dirty && !force {
             if self.close_requested {
                 self.finish_close(cx);
+            }
+            return;
+        }
+        if self.status == SaveStatus::Deleted && !force {
+            // The backing note is gone; retrying would only fail again. Route
+            // the pending close through the same convergence entry as other
+            // terminal save states.
+            if self.close_requested {
+                self.handle_close_blocked(cx);
             }
             return;
         }
@@ -349,6 +429,7 @@ impl NoteEditor {
                     let _ = editor.update(cx, |editor, cx| {
                         editor.saving = false;
                         let mut save_again = false;
+                        let mut close_blocked = false;
                         match result {
                             Ok(saved) => {
                                 let current_title = editor.note.title.clone();
@@ -372,17 +453,30 @@ impl NoteEditor {
                             Err(error) if error.contains("Revision conflict") => {
                                 editor.status = SaveStatus::Conflict;
                                 editor.dirty = true;
+                                close_blocked = true;
                             }
                             Err(error) if error.contains("does not exist") => {
                                 editor.status = SaveStatus::Deleted;
                                 editor.dirty = true;
+                                editor.debounce = None;
+                                editor.apply_deleted_read_only(cx);
+                                close_blocked = true;
                             }
                             Err(_) => {
                                 editor.status = SaveStatus::Failed;
                                 editor.dirty = true;
+                                close_blocked = true;
                             }
                         }
                         editor.sync_markdown_preview(cx);
+                        if close_blocked && editor.close_requested {
+                            editor.save_again = false;
+                            let view = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                let _ =
+                                    view.update(cx, |editor, cx| editor.handle_close_blocked(cx));
+                            });
+                        }
                         if editor.save_again
                             && !matches!(editor.status, SaveStatus::Conflict | SaveStatus::Deleted)
                         {
@@ -413,31 +507,119 @@ impl NoteEditor {
         false
     }
 
+    /// Close protection only concerns data that would be lost. Export gating
+    /// also covers transient snapshot states and must not be reused here.
+    pub(super) fn has_unsaved_local_edits(&self) -> bool {
+        self.dirty || self.saving
+    }
+
     pub(super) fn needs_close_approval(&self) -> bool {
-        self.blocks_export() && self.close_approved != Some(self.edit_generation)
+        self.has_unsaved_local_edits() && self.close_approved != Some(self.edit_generation)
+    }
+
+    pub(super) fn is_close_pending(&self) -> bool {
+        self.saving || self.close_requested || self.close_prompt_open
+    }
+
+    pub(super) fn release_close_prompt(&mut self) {
+        self.close_prompt_open = false;
+    }
+
+    /// Terminal states that need the user's decision before local edits can be
+    /// discarded. `Deleted` is only blocking while there are unsaved edits.
+    pub(super) fn close_block(&self) -> Option<NoteCloseBlock> {
+        if !self.has_unsaved_local_edits() {
+            return None;
+        }
+        match self.status {
+            SaveStatus::Deleted => Some(NoteCloseBlock::Deleted),
+            SaveStatus::Conflict => Some(NoteCloseBlock::Conflict),
+            SaveStatus::Failed => Some(NoteCloseBlock::Failed),
+            _ => None,
+        }
     }
 
     pub(super) fn reset_close_approval(&mut self) {
         self.close_approved = None;
         self.batch_close = false;
         self.close_requested = false;
+        self.close_prompt_open = false;
     }
 
     pub(super) fn prepare_batch_close(&mut self, cx: &mut Context<Self>) {
         self.batch_close = true;
         self.close_requested = true;
-        if !self.blocks_export() {
+        if !self.has_unsaved_local_edits() {
             self.finish_close(cx);
-        } else if !matches!(
-            self.status,
-            SaveStatus::Conflict | SaveStatus::Deleted | SaveStatus::ExternalUpdate
-        ) {
+            return;
+        }
+        if self.close_block().is_some() {
+            self.request_close_prompt(cx);
+        } else if self.status == SaveStatus::ExternalUpdate {
+            // The reload callback re-enters this convergence path when it
+            // finishes, so a pending refresh never leaves the batch close
+            // suspended without a continuation.
+            if !self.external_refresh_pending {
+                self.reload(cx);
+            }
+        } else {
             self.save_now(false, cx);
         }
         cx.notify();
     }
 
+    pub(super) fn handle_close_blocked(&mut self, cx: &mut Context<Self>) {
+        if !self.close_requested {
+            return;
+        }
+        if !self.has_unsaved_local_edits() {
+            self.finish_close(cx);
+            return;
+        }
+        self.request_close_prompt(cx);
+    }
+
+    fn request_close_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.close_prompt_open {
+            return;
+        }
+        self.close_prompt_open = true;
+        let id = self.note.id.clone();
+        let app = self.app.clone();
+        cx.defer(move |cx| {
+            let _ = app.update(cx, |app, cx| app.request_note_close_prompt(id, cx));
+        });
+    }
+
+    /// Deletion reconciliation: keep unsaved work readable, stop autosave and
+    /// let an in-flight close prompt the user instead of silently hanging.
+    pub(super) fn mark_document_deleted(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
+        self.save_again = false;
+        self.status = SaveStatus::Deleted;
+        self.apply_deleted_read_only(cx);
+        if self.close_requested {
+            self.handle_close_blocked(cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_deleted_read_only(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_read_only(true, cx));
+        self.title
+            .update(cx, |title, cx| title.set_disabled(true, cx));
+    }
+
+    fn restore_document_editing(&mut self, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_read_only(false, cx));
+        self.title
+            .update(cx, |title, cx| title.set_disabled(false, cx));
+    }
+
     fn finish_close(&mut self, cx: &mut Context<Self>) {
+        self.close_prompt_open = false;
         if self.batch_close {
             self.close_approved = Some(self.edit_generation);
             self.close_requested = false;
@@ -454,9 +636,10 @@ impl NoteEditor {
         });
     }
 
-    fn discard_and_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn discard_and_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.debounce = None;
         self.save_again = false;
+        self.close_prompt_open = false;
         self.finish_close(cx);
     }
 
@@ -481,35 +664,49 @@ impl NoteEditor {
                 0,
                 store_request(StoreDomain::Notes, move |store| store.get_note(&id)),
                 move |_, event, cx| {
-                    let _ = editor_window.update(cx, |editor, cx| match event.outcome {
-                        Ok(Some(note)) => {
-                            editor.external_refresh_pending = false;
-                            editor.run.invalidate();
-                            editor.edit_generation = editor.edit_generation.wrapping_add(1);
-                            editor.note = note.clone();
-                            editor.sync_markdown_preview(cx);
-                            editor.dirty = false;
-                            editor.status = SaveStatus::Saved;
-                            editor
-                                .title
-                                .update(cx, |title, cx| title.set_content_silent(&note.title, cx));
-                            editor.editor.update(cx, |surface, cx| {
-                                surface.set_content(&note.markdown, cx);
-                            });
-                            if editor.close_requested {
-                                editor.finish_close(cx);
-                                return;
+                    let _ = editor_window.update(cx, |editor, cx| {
+                        let mut close_blocked = false;
+                        match event.outcome {
+                            Ok(Some(note)) => {
+                                editor.external_refresh_pending = false;
+                                editor.run.invalidate();
+                                editor.edit_generation = editor.edit_generation.wrapping_add(1);
+                                editor.note = note.clone();
+                                editor.sync_markdown_preview(cx);
+                                editor.dirty = false;
+                                editor.status = SaveStatus::Saved;
+                                editor.restore_document_editing(cx);
+                                editor.title.update(cx, |title, cx| {
+                                    title.set_content_silent(&note.title, cx)
+                                });
+                                editor.editor.update(cx, |surface, cx| {
+                                    surface.set_content(&note.markdown, cx);
+                                });
+                                if editor.close_requested {
+                                    editor.finish_close(cx);
+                                    return;
+                                }
                             }
-                            cx.notify();
+                            Ok(None) => {
+                                editor.external_refresh_pending = false;
+                                editor.status = SaveStatus::Deleted;
+                                editor.apply_deleted_read_only(cx);
+                                close_blocked = true;
+                            }
+                            Err(_) => {
+                                editor.external_refresh_pending = false;
+                                editor.status = SaveStatus::Failed;
+                                close_blocked = true;
+                            }
                         }
-                        Ok(None) => {
-                            editor.external_refresh_pending = false;
-                            editor.status = SaveStatus::Deleted;
+                        if close_blocked && editor.close_requested {
+                            let view = cx.weak_entity();
+                            cx.defer(move |cx| {
+                                let _ =
+                                    view.update(cx, |editor, cx| editor.handle_close_blocked(cx));
+                            });
                         }
-                        Err(_) => {
-                            editor.external_refresh_pending = false;
-                            editor.status = SaveStatus::Failed;
-                        }
+                        cx.notify();
                     });
                 },
                 cx,
@@ -517,7 +714,7 @@ impl NoteEditor {
         });
     }
 
-    fn save_copy(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_copy(&mut self, cx: &mut Context<Self>) {
         if self.saving {
             return;
         }
@@ -531,6 +728,9 @@ impl NoteEditor {
         let editor_window = cx.weak_entity();
         self.status = SaveStatus::Saving;
         let _ = self.app.update(cx, |app, cx| {
+            // A folder deletion can remove the old parent too. Saving the copy
+            // at the root keeps the recovery path available.
+            let parent_id = app.note_copy_parent(parent_id);
             app.submit_store_request(
                 0,
                 nyaterm_store::store_mutation(StoreDomain::Notes, move |store| {
@@ -548,6 +748,8 @@ impl NoteEditor {
                             editor.run.invalidate();
                             let latest = (editor.note.title.clone(), editor.note.markdown.clone());
                             editor.note = note.clone();
+                            editor.close_prompt_open = false;
+                            editor.restore_document_editing(cx);
                             if editor.edit_generation != generation {
                                 editor.note.title = latest.0;
                                 editor.note.markdown = latest.1;
@@ -580,7 +782,15 @@ impl NoteEditor {
                     Err(_) => {
                         let _ = editor_window.update(cx, |editor, cx| {
                             editor.saving = false;
+                            editor.dirty = true;
                             editor.status = SaveStatus::Failed;
+                            if editor.close_requested {
+                                let view = cx.weak_entity();
+                                cx.defer(move |cx| {
+                                    let _ = view
+                                        .update(cx, |editor, cx| editor.handle_close_blocked(cx));
+                                });
+                            }
                             cx.notify();
                         });
                     }
@@ -590,8 +800,9 @@ impl NoteEditor {
         });
     }
 
-    fn cancel_close(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn cancel_close(&mut self, cx: &mut Context<Self>) {
         self.close_requested = false;
+        self.close_prompt_open = false;
         if self.batch_close {
             let app = self.app.clone();
             cx.defer(move |cx| {
@@ -609,17 +820,38 @@ impl NoteEditor {
     ) {
         let content = self.editor.read(cx).value(cx);
         let selection = self.editor.read(cx).selected_range(cx);
-        let edit = markdown_edit(&content, selection, command);
-        self.editor.update(cx, |editor, cx| {
-            editor.apply_edit(edit.replacement, edit.selected_after, window, cx)
-        });
+        if self.layout.mode == NoteViewMode::Preview || self.editor.read(cx).is_composing(cx) {
+            return;
+        }
+        let Some(syntax) = self.markdown_preview.markdown_syntax(cx) else {
+            return;
+        };
+        let reversed = self.editor.read(cx).selection_reversed(cx);
+        if let Ok(edit) = markdown_edit(&content, &syntax, selection, reversed, command) {
+            self.editor.update(cx, |editor, cx| {
+                if editor.apply_edit_transaction(edit, window, cx).is_ok() {
+                    editor.focus(window, cx);
+                }
+            });
+        }
     }
 
     fn open_link_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.mode == NoteViewMode::Preview || self.editor.read(cx).is_composing(cx) {
+            return;
+        }
         let content = self.editor.read(cx).value(cx);
         let selection = self.editor.read(cx).selected_range(cx);
-        let start = floor_char_boundary(&content, selection.start.min(content.len()));
-        let end = ceil_char_boundary(&content, selection.end.min(content.len()));
+        let Some(syntax) = self.markdown_preview.markdown_syntax(cx) else {
+            return;
+        };
+        if formatting_state(&content, &syntax, selection.clone()).state(MarkdownCommand::Bold)
+            == FormatState::Unavailable
+        {
+            return;
+        }
+        let start = content.floor_char_boundary(selection.start.min(content.len()));
+        let end = content.ceil_char_boundary(selection.end.min(content.len()));
         let label_seed = if start == end {
             t!("notes.linkTextPlaceholder").to_string()
         } else {
@@ -630,10 +862,15 @@ impl NoteEditor {
             NyaInputState::new(cx, "https://").placeholder(t!("notes.linkUrlPlaceholder"))
         });
         let editor = self.editor.clone();
+        let original_content = content.clone();
+        let original_range = start..end;
+        let original_reversed = self.editor.read(cx).selection_reversed(cx);
         window.open_nya_dialog(cx, move |dialog, _, _| {
             let confirm_label = label.clone();
             let confirm_url = url.clone();
             let confirm_editor = editor.clone();
+            let original_content = original_content.clone();
+            let original_range = original_range.clone();
             NyaConfirmDialog::new(
                 dialog
                     .title(t!("notes.linkDialogTitle").to_string())
@@ -665,12 +902,39 @@ impl NoteEditor {
                 if label.trim().is_empty() || url.trim().is_empty() {
                     return false;
                 }
-                let replacement = format!("[{}]({})", label.trim(), url.trim());
-                let selected_after = start + 1..start + 1 + label.trim().len();
+                if confirm_editor.read(cx).value(cx) != original_content
+                    || confirm_editor.read(cx).selected_range(cx) != original_range
+                    || confirm_editor.read(cx).is_composing(cx)
+                {
+                    return false;
+                }
+                let escaped_label = label
+                    .trim()
+                    .replace('\\', "\\\\")
+                    .replace('[', "\\[")
+                    .replace(']', "\\]");
+                let destination = url
+                    .trim()
+                    .replace(' ', "%20")
+                    .replace('<', "%3C")
+                    .replace('>', "%3E")
+                    .replace(['\n', '\r'], "");
+                let replacement = format!("[{escaped_label}](<{destination}>)");
+                let selected_after = start + 1..start + 1 + escaped_label.len();
                 confirm_editor.update(cx, |editor, cx| {
-                    editor.apply_edit(replacement, selected_after, window, cx)
-                });
-                true
+                    editor
+                        .apply_edit_transaction(
+                            NyaDocumentEdit {
+                                replace_range: original_range.clone(),
+                                replacement,
+                                selected_after,
+                                reversed: original_reversed,
+                            },
+                            window,
+                            cx,
+                        )
+                        .is_ok()
+                })
             })
             .on_cancel(|_, _, _| true)
             .into_dialog()
@@ -684,6 +948,7 @@ impl Render for NoteEditor {
             return div().into_any_element();
         };
         let palette = app.read(cx).theme_palette();
+        let metrics = app.read(cx).effective_ui_metrics();
         let title = format!("{}{}", if self.dirty { "* " } else { "" }, self.note.title);
         if !self.in_workspace {
             window.set_window_title(&title);
@@ -691,18 +956,16 @@ impl Render for NoteEditor {
         }
         if self.focus_requested {
             self.focus_requested = false;
-            self.editor
-                .update(cx, |editor, cx| editor.focus(window, cx));
+            self.focus(window, cx);
         }
-        let status = match self.status {
-            SaveStatus::Saved => t!("notes.saved"),
-            SaveStatus::Saving => t!("notes.saving"),
-            SaveStatus::Unsaved => t!("notes.unsaved"),
-            SaveStatus::Failed => t!("notes.saveFailed"),
-            SaveStatus::Conflict => t!("notes.revisionConflict"),
-            SaveStatus::Deleted => t!("notes.deletedStatus"),
-            SaveStatus::ExternalUpdate => t!("notes.externalUpdate"),
-        };
+        if let Some(surface) = self.navigation.pending_focus.take() {
+            match surface {
+                NoteSurface::Source => self
+                    .editor
+                    .update(cx, |editor, cx| editor.focus(window, cx)),
+                NoteSurface::Preview => self.markdown_preview.focus(window, cx),
+            }
+        }
         let close = cx.weak_entity();
         let on_close: ChildWindowCloseHandler = Rc::new(move |_window, cx| {
             let should_close = close
@@ -715,7 +978,7 @@ impl Render for NoteEditor {
         let header_close = on_close.clone();
         let editor = self.editor.clone();
         let markdown = self.markdown_preview.clone();
-        let mode = self.mode;
+        let mode = self.layout.mode;
         let run_view = self.runbook_view(cx);
         let run_handler = self.runbook_handler(cx);
         let run_controls = (run_view.pending.is_some() || run_view.feedback.is_some()).then(|| {
@@ -729,23 +992,20 @@ impl Render for NoteEditor {
                 self.toolbar_layout == ToolbarLayout::Narrow,
             )
         });
-        let actions = nyaterm_notes_gpui::runbook::code_actions(run_view, run_handler, palette);
-        let body = nyaterm_notes_gpui::editor::body_with_actions(
-            &editor,
-            &markdown,
-            mode,
-            palette,
-            Some(actions),
-        );
+        let actions =
+            nyaterm_notes_gpui::runbook::code_presentation(run_view, run_handler, palette);
+        let body = self.render_note_body(palette, Some(actions), cx);
         let owner = cx.weak_entity();
         let handler: EditorActionHandler = Rc::new(move |action, window, cx| {
             let _ = owner.update(cx, |this, cx| match action {
                 EditorAction::Format(command) => this.apply_command(command, window, cx),
                 EditorAction::Link => this.open_link_dialog(window, cx),
-                EditorAction::Mode(mode) => {
-                    this.mode = mode;
-                    cx.notify();
-                }
+                EditorAction::Undo => this.editor.update(cx, |editor, cx| editor.undo(window, cx)),
+                EditorAction::Redo => this.editor.update(cx, |editor, cx| editor.redo(window, cx)),
+                EditorAction::Mode(mode) => this.set_view_mode(mode, cx),
+                EditorAction::ToggleOutline => this.toggle_outline(window, cx),
+                EditorAction::ToggleSyncScroll => this.toggle_sync_scroll(cx),
+                EditorAction::ResetSplit => this.reset_split(cx),
                 EditorAction::Reload => this.reload(cx),
                 EditorAction::SaveCopy => this.save_copy(cx),
                 EditorAction::Save(overwrite) => this.save_now(overwrite, cx),
@@ -753,13 +1013,41 @@ impl Render for NoteEditor {
                 EditorAction::DiscardAndClose => this.discard_and_close(window, cx),
             });
         });
-        let toolbar = nyaterm_notes_gpui::editor::toolbar(
-            &editor,
-            mode,
+        let source = editor.read(cx);
+        let formatting = if source.is_composing(cx) {
+            FormattingState::default()
+        } else {
+            markdown
+                .markdown_syntax(cx)
+                .map(|syntax| {
+                    let selection = source.selected_range(cx);
+                    if let Some((token, range, state)) = &self.formatting_cache
+                        && *token == syntax.token
+                        && *range == selection
+                    {
+                        return state.clone();
+                    }
+                    let state = formatting_state(&self.note.markdown, &syntax, selection.clone());
+                    self.formatting_cache = Some((syntax.token, selection, state.clone()));
+                    state
+                })
+                .unwrap_or_default()
+        };
+        let toolbar = nyaterm_notes_gpui::editor::toolbar_with_metrics(
+            &NoteToolbarView {
+                mode,
+                layout: self.toolbar_layout,
+                can_undo: source.can_undo(cx),
+                can_redo: source.can_redo(cx),
+                formatting,
+                outline_visible: self.layout.outline_visible,
+                sync_scroll: self.layout.sync_scroll,
+            },
             palette,
+            metrics,
             handler.clone(),
-            self.toolbar_layout,
         );
+        let toolbar = self.wrap_outline_popup(toolbar, palette, cx);
         let conflict = matches!(
             self.status,
             SaveStatus::Conflict | SaveStatus::Deleted | SaveStatus::Failed
@@ -778,10 +1066,14 @@ impl Render for NoteEditor {
                         let measured = measured.clone();
                         cx.defer(move |cx| {
                             let _ = measured.update(cx, |editor, cx| {
-                                if editor.toolbar_layout != layout {
+                                if editor.toolbar_layout != layout
+                                    || editor.navigation.root_bounds != bounds
+                                {
                                     editor.toolbar_layout = layout;
+                                    editor.navigation.root_bounds = bounds;
                                     cx.notify();
                                 }
+                                editor.observe_navigation(cx);
                             });
                         });
                     },
@@ -799,6 +1091,18 @@ impl Render for NoteEditor {
                     cx.stop_propagation();
                 }
             }))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                this.resize_note_split(event.position.x, cx)
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                if event.button == gpui::MouseButton::Left {
+                    this.finish_note_split(cx);
+                }
+            }))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.finish_note_split(cx)),
+            )
             .bg(rgb(palette.bg))
             .text_color(rgb(palette.text))
             .when(!self.in_workspace, |root| {
@@ -815,11 +1119,17 @@ impl Render for NoteEditor {
             .child(
                 div()
                     .debug_selector(|| "note-editor-toolbar".into())
-                    .h(px(42.))
+                    .h(px(metrics
+                        .choose(42., 36.)
+                        .max(metrics.form_control_height() + 8.)))
                     .px_2()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(if self.toolbar_layout == ToolbarLayout::Narrow {
+                        4.
+                    } else {
+                        8.
+                    }))
                     .border_b_1()
                     .border_color(rgb(palette.border))
                     .child(
@@ -836,12 +1146,11 @@ impl Render for NoteEditor {
                     .child(div().flex_shrink_0().child(toolbar))
                     .child(div().flex_1().min_w_0())
                     .children(target_selector)
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(palette.text_muted))
-                            .child(status.to_string()),
-                    ),
+                    .child(nyaterm_notes_gpui::editor::save_status(
+                        self.status,
+                        palette,
+                        self.toolbar_layout != ToolbarLayout::Wide,
+                    )),
             )
             .when(conflict, |root| {
                 root.child(nyaterm_notes_gpui::editor::conflict_bar(

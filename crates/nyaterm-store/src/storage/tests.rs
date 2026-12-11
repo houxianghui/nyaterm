@@ -1,5 +1,8 @@
+mod ai_instructions;
+mod mcp_http;
 mod startup;
 mod terminal_bell;
+mod workspace_layout;
 
 use aes_gcm::{Aes256Gcm, Key, KeyInit, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -3207,6 +3210,10 @@ fn save_appearance_theme_and_contrast_roundtrip() {
     let dir = unique_temp_dir("settings-appearance-extra");
     let store = ConnectionStore::open(&dir).expect("store");
     let mut summary = store.load_app_settings_summary().expect("load");
+    assert!(
+        !summary.font_smoothing,
+        "missing legacy key follows the system default"
+    );
     summary.theme = "dracula".to_string();
     summary.terminal_theme = Some("nord".to_string());
     summary.minimum_contrast_ratio = "4.5".to_string();
@@ -3218,6 +3225,7 @@ fn save_appearance_theme_and_contrast_roundtrip() {
     summary.terminal_font_weight = 500;
     summary.terminal_font_weight_bold = 800;
     summary.bold_default_foreground = true;
+    summary.font_smoothing = true;
     let saved = store.save_appearance_settings(&summary).expect("save");
     assert_eq!(saved.theme, "dracula");
     assert_eq!(saved.terminal_theme.as_deref(), Some("nord"));
@@ -3230,6 +3238,7 @@ fn save_appearance_theme_and_contrast_roundtrip() {
     assert_eq!(saved.terminal_font_weight, 500);
     assert_eq!(saved.terminal_font_weight_bold, 800);
     assert!(saved.bold_default_foreground);
+    assert!(saved.font_smoothing);
     let raw = store.load_settings_value().expect("raw");
     assert_eq!(
         raw["appearance"]["terminal_theme"],
@@ -3265,10 +3274,15 @@ fn save_appearance_theme_and_contrast_roundtrip() {
         raw["appearance"]["bold_default_foreground"],
         serde_json::json!(true)
     );
+    assert_eq!(raw["appearance"]["font_smoothing"], serde_json::json!(true));
     summary.bold_default_foreground = false;
+    summary.font_smoothing = false;
     store.save_appearance_settings(&summary).expect("clear");
     let raw = store.load_settings_value().expect("raw cleared");
     assert!(raw["appearance"].get("bold_default_foreground").is_none());
+    assert!(raw["appearance"].get("font_smoothing").is_none());
+    let cleared = store.load_app_settings_summary().expect("load cleared");
+    assert!(!cleared.font_smoothing);
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -10525,7 +10539,7 @@ fn security_key_reference_survives_encrypted_storage_sync_and_backups() {
 #[test]
 fn login_identity_policy_is_device_local_but_preserved_by_backup_for_ssh_and_mosh() {
     use nyaterm_core::models::connection::agent_auth::SshAgentAuthPolicy;
-    for kind in ["ssh", "mosh"] {
+    for kind in ["ssh", "mosh", "et"] {
         let dir = unique_temp_dir(&format!("login-policy-{kind}"));
         let store = ConnectionStore::open(&dir).unwrap();
         let mut connection: SavedConnection = serde_json::from_value(serde_json::json!({
@@ -10537,6 +10551,9 @@ fn login_identity_policy_is_device_local_but_preserved_by_backup_for_ssh_and_mos
             ConnectionType::Ssh {
                 auth_agent_policy, ..
             }
+            | ConnectionType::Et {
+                auth_agent_policy, ..
+            }
             | ConnectionType::Mosh {
                 auth_agent_policy, ..
             } => auth_agent_policy.clone(),
@@ -10545,6 +10562,9 @@ fn login_identity_policy_is_device_local_but_preserved_by_backup_for_ssh_and_mos
         store.save_connection(&connection).unwrap();
         let read_policy = || match store.get_connection("agent-login").unwrap().unwrap().config {
             ConnectionType::Ssh {
+                auth_agent_policy, ..
+            }
+            | ConnectionType::Et {
                 auth_agent_policy, ..
             }
             | ConnectionType::Mosh {
@@ -10574,6 +10594,9 @@ fn login_identity_policy_is_device_local_but_preserved_by_backup_for_ssh_and_mos
         backup.recalculate_hash().unwrap();
         match &mut connection.config {
             ConnectionType::Ssh {
+                auth_agent_policy, ..
+            }
+            | ConnectionType::Et {
                 auth_agent_policy, ..
             }
             | ConnectionType::Mosh {
@@ -10645,4 +10668,103 @@ fn sm2_known_hosts_preserve_existing_format_and_detect_key_changes() {
     assert!(exported.contains("# existing format"));
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn et_connections_preserve_extensions_credentials_and_native_backup_compatibility() {
+    let source_dir = unique_temp_dir("et-source");
+    let restored_dir = unique_temp_dir("et-restored");
+    let portable_dir = unique_temp_dir("et-portable");
+    let backup_dir = unique_temp_dir("et-backup");
+    let backup_path = backup_dir.join("et.nya");
+    let source = ConnectionStore::open(&source_dir).unwrap();
+    let connection: SavedConnection = serde_json::from_value(serde_json::json!({
+        "id":"et", "name":"Et", "type":"et", "host":"example.test", "username":"test",
+        "et":{"tcp_port":2023,"future_option":42},
+        "auth":{"mode":"password","password":"fixture-password"}, "future_field":true
+    }))
+    .unwrap();
+    source.save_connection(&connection).unwrap();
+    let loaded = source.get_connection("et").unwrap().unwrap();
+    assert!(matches!(loaded.config, ConnectionType::Et { .. }));
+    let mut invalid = loaded.clone();
+    if let ConnectionType::Et { et, .. } = &mut invalid.config {
+        et.tcp_port = 0;
+    }
+    assert!(source.save_connection(&invalid).is_err());
+    assert_eq!(source.get_connection("et").unwrap().unwrap(), loaded);
+    let mut snapshot = source
+        .build_raw_portable_snapshot(PortableSnapshotKind::Backup, "fixture", "test")
+        .unwrap();
+    snapshot.recalculate_hash().unwrap();
+    let portable = ConnectionStore::open(&portable_dir).unwrap();
+    portable.apply_raw_portable_snapshot(&snapshot).unwrap();
+    let assert_et = |store: &ConnectionStore| {
+        let restored = store.get_connection("et").unwrap().unwrap();
+        let value = serde_json::to_value(&restored).unwrap();
+        assert_eq!(value["et"]["future_option"], 42);
+        assert_eq!(value["future_field"], true);
+        assert_eq!(value["et"]["tcp_port"], 2023);
+        assert!(restored.auth.unwrap().password.is_some());
+    };
+    assert_et(&portable);
+    drop(source);
+    ConnectionStore::export_config_database(&source_dir, None, &backup_path).unwrap();
+    ConnectionStore::import_config_database(&restored_dir, None, &backup_path).unwrap();
+    assert_et(&ConnectionStore::open(&restored_dir).unwrap());
+}
+
+#[test]
+fn duplicate_directory_settings_default_off_round_trip_and_preserve_future_values() {
+    let dir = unique_temp_dir("duplicate-directory-settings");
+    {
+        let store = ConnectionStore::open(&dir).unwrap();
+        store
+            .save_settings_value(&serde_json::json!({
+                "terminal": {"reconnect_restore_cwd": true, "future": {"keep": true}},
+                "future_root": [99]
+            }))
+            .unwrap();
+        let mut settings = store.load_app_settings_summary().unwrap();
+        assert!(!settings.terminal_duplicate_inherit_cwd);
+        for enabled in [true, false, true] {
+            settings.terminal_duplicate_inherit_cwd = enabled;
+            let saved = store.save_terminal_settings(&settings).unwrap();
+            assert_eq!(saved.terminal_duplicate_inherit_cwd, enabled);
+            let raw = store.load_settings_value().unwrap();
+            assert_eq!(raw["terminal"]["duplicate_inherit_cwd"], enabled);
+            assert_eq!(raw["terminal"]["reconnect_restore_cwd"], true);
+            assert_eq!(raw["terminal"]["future"]["keep"], true);
+            assert_eq!(raw["future_root"][0], 99);
+        }
+    }
+    let store = ConnectionStore::open(&dir).unwrap();
+    assert!(
+        store
+            .load_app_settings_summary()
+            .unwrap()
+            .terminal_duplicate_inherit_cwd
+    );
+    for future in [
+        serde_json::json!({"future": true}),
+        serde_json::json!("future"),
+    ] {
+        store
+            .save_settings_value(&serde_json::json!({
+                "terminal": {"duplicate_inherit_cwd": future, "other": 42}
+            }))
+            .unwrap();
+        let mut settings = store.load_app_settings_summary().unwrap();
+        assert!(!settings.terminal_duplicate_inherit_cwd);
+        store.save_terminal_settings(&settings).unwrap();
+        assert_eq!(
+            store.load_settings_value().unwrap()["terminal"]["duplicate_inherit_cwd"],
+            future
+        );
+        settings.terminal_duplicate_inherit_cwd = true;
+        store.save_terminal_settings(&settings).unwrap();
+        let raw = store.load_settings_value().unwrap();
+        assert_eq!(raw["terminal"]["duplicate_inherit_cwd"], true);
+        assert_eq!(raw["terminal"]["other"], 42);
+    }
 }

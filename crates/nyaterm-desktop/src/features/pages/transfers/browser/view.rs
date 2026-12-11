@@ -25,6 +25,8 @@ use nyaterm_ui::{
 };
 use rust_i18n::t;
 
+use crate::shortcuts::format_label_with_shortcut;
+
 const FILE_BROWSER_SCROLLBAR_SIZE_PX: f32 = 16.;
 
 /// The SFTP browser.
@@ -208,6 +210,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                     .items_center()
                     .child(
                         NyaSearchInput::new("transfer-browser-search", &field)
+                            .metrics(chrome.metrics)
                             .compact()
                             .bare()
                             .trailing(close)
@@ -225,13 +228,13 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
         let current_browser_path = normalized_transfer_browser_path(&browser.path);
         let has_parent_entry =
             can_transfer && !transfer_browser_path_is_root(&current_browser_path);
-        let show_list_scrollbar = can_transfer && !browser.loading && !visible_entries.is_empty();
+        let show_list_scrollbar = can_transfer && !visible_entries.is_empty();
         let auto_sync_cwd = browser.auto_sync_cwd_enabled;
         let auto_cwd_tracking_available = can_transfer
             && browser.connection_id.is_some()
             && (browser.cwd_tracking.can_follow() || auto_sync_cwd);
         let external_drop_hover = browser.external_drop_hover;
-        let rows: AnyElement = if browser.loading {
+        let rows: AnyElement = if browser.loading && browser.all_entries.is_empty() {
             div()
                 .flex()
                 .flex_col()
@@ -255,6 +258,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                     .child(transfer_browser_parent_entry_row(
                         palette,
                         column_widths,
+                        chrome.metrics,
                         cx,
                     ))
                     .into_any_element()
@@ -323,7 +327,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                     for index in range {
                         if has_parent_entry && index == 0 {
                             items.push(
-                                transfer_browser_parent_entry_row(palette, column_widths, cx)
+                                transfer_browser_parent_entry_row(palette, column_widths, chrome.metrics, cx)
                                     .into_any_element(),
                             );
                             continue;
@@ -347,6 +351,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                                     )),
                                     &field,
                                 )
+                                .metrics(chrome.metrics)
                                 .compact()
                                 .into_any_element()
                             });
@@ -354,6 +359,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                             transfer_browser_entry_row(
                                 TransferBrowserEntryRowPresentation {
                                     palette,
+                                    metrics: chrome.metrics,
                                     cut: browser.cut_paths.contains(&entry.identity_key()),
                                     entry,
                                     selected_remote_path: selected_remote_path.clone(),
@@ -413,7 +419,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                 this.child(
                     div()
                         .relative()
-                        .h(px(36.))
+                        .h(px(chrome.metrics.panel_header_height()))
                         .px_1()
                         .border_b_1()
                         .border_color(rgb(palette.border))
@@ -450,14 +456,14 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                                         .child(transfer_toolbar_divider(palette))
                                         .child(compact_transfer_upload_menu_button(
                                             palette,
-                                            format!("{} ({})", t!("fileExplorer.upload"), browser.upload_shortcut),
+                                            format_label_with_shortcut(&t!("fileExplorer.upload"), &browser.upload_shortcut),
                                             cx,
                                         ))
                                         .child(compact_transfer_toolbar_button_enabled(
                                             palette,
                                             "transfer-browser-download-selected",
                                             "icons/fe/download.svg",
-                                            format!("{} ({})", t!("fileExplorer.downloadSelected"), browser.download_shortcut),
+                                            format_label_with_shortcut(&t!("fileExplorer.downloadSelected"), &browser.download_shortcut),
                                             footer_stats.selected_item_count > 0,
                                             cx.listener(|panel, _, window, cx| panel.with_app(cx, |this, cx| {
                                                 this.start_selected_sftp_download_jobs(window, cx);
@@ -726,6 +732,8 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                             .gap_3()
                             .text_size(px(11.))
                             .text_color(rgb(palette.text_muted))
+                            .when(browser.loading, |this| this.child(format!("{} · {}", t!("fileExplorer.loading"), browser.all_entries.len())))
+                            .when_some(browser.error.as_ref(), |this, error| this.child(truncate_preview(error, 120)))
                             .when(
                                 !browser.loading
                                     && browser.error.is_none()

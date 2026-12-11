@@ -31,6 +31,14 @@ impl NyaTermApp {
     ) {
         let mut errors = Vec::new();
         for (index, result) in request.actions.into_iter().enumerate() {
+            if let Err(error) = &result {
+                // Parse errors contain only fixed categories, never URL data or credentials.
+                tracing::warn!(
+                    argument_index = index + 1,
+                    reason = ?error,
+                    "External activation request rejected"
+                );
+            }
             let error = match result {
                 Ok(ActivationAction::Activate) => None,
                 Ok(ActivationAction::Connect(request)) => (!self.activation.enqueue(request))
@@ -216,6 +224,22 @@ impl NyaTermApp {
     ) {
         self.activation.waiting_for_start = true;
         match request {
+            ExternalConnectionRequest::Et {
+                host,
+                port,
+                username,
+            } => {
+                let username = username.unwrap_or_else(|| "root".into());
+                self.start_external_et_link(
+                    TemporarySshLinkConfig {
+                        name: format!("{username}@{host}:{port}"),
+                        host,
+                        port,
+                        username,
+                    },
+                    cx,
+                );
+            }
             ExternalConnectionRequest::Mosh {
                 host,
                 port,
@@ -310,7 +334,13 @@ fn external_request_matches_connection(
                 port,
                 username,
             },
-            ConnectionType::Mosh {
+            ConnectionType::Et {
+                host: saved_host,
+                port: saved_port,
+                username: saved_username,
+                ..
+            }
+            | ConnectionType::Mosh {
                 host: saved_host,
                 port: saved_port,
                 username: saved_username,

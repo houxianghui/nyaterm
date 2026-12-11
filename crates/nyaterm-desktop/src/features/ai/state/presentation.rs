@@ -14,14 +14,19 @@ impl AiFeatureState {
             .messages
             .iter()
             .find(|message| {
-                message.role == AiMessageRole::User && !message.content.trim().is_empty()
+                message.role == AiMessageRole::User
+                    && (!message.content.trim().is_empty() || !message.attachments.is_empty())
             })
             .map(|message| {
-                message
-                    .content
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                let title = if message.content.trim().is_empty() {
+                    message
+                        .attachments
+                        .first()
+                        .map_or("", |attachment| attachment.name.as_str())
+                } else {
+                    &message.content
+                };
+                title.split_whitespace().collect::<Vec<_>>().join(" ")
             })
     }
 
@@ -76,6 +81,16 @@ impl AiFeatureState {
     pub(in crate::features) fn toggle_execution_group(&mut self, id: String) {
         if !self.chat.execution_groups_expanded.remove(&id) {
             self.chat.execution_groups_expanded.insert(id);
+        }
+    }
+
+    pub(in crate::features) fn expanded_execution_plans(&self) -> &HashSet<String> {
+        &self.chat.execution_plans_expanded
+    }
+
+    pub(in crate::features) fn toggle_execution_plan(&mut self, id: String) {
+        if !self.chat.execution_plans_expanded.remove(&id) {
+            self.chat.execution_plans_expanded.insert(id);
         }
     }
 
@@ -149,14 +164,18 @@ impl AiFeatureState {
             self.agent.steps.len() - 1
         });
         let step = &mut self.agent.steps[index];
+        // Earlier planning updates copied their internal status into thought.
+        // Remove only that derived hint, preserving separately supplied reasoning.
+        if step.kind == AiAgentStepKind::Planning
+            && step.thought.as_deref() == Some(step.detail.as_str())
+        {
+            step.thought = None;
+        }
         step.status = status;
         step.kind = kind;
         step.title = title;
         step.detail = detail.clone();
         match kind {
-            AiAgentStepKind::Planning => {
-                step.thought = (!detail.trim().is_empty()).then_some(detail)
-            }
             AiAgentStepKind::Command => {
                 // The linked card holds the complete command; update strings may be previews.
                 if step.command_card_id.is_none() {
@@ -173,7 +192,7 @@ impl AiFeatureState {
                 step.command_card_id = None;
                 step.exit_code = None;
             }
-            AiAgentStepKind::ToolProgress => {}
+            AiAgentStepKind::Planning | AiAgentStepKind::ToolProgress => {}
         }
         let overflow = self.agent.steps.len().saturating_sub(16);
         for step in self.agent.steps.drain(..overflow) {

@@ -25,6 +25,7 @@ const MAX_OBJECTS: usize = 20_000;
 pub(super) struct Preview {
     pub apply: PreparedApply,
     pub migration: bool,
+    pub browser_upgrade: bool,
     pub resource_count: usize,
     /// Set once the user staged a field decision. Such a preview cannot be
     /// re-based onto a newer local snapshot, because the decisions name
@@ -38,8 +39,21 @@ pub(super) struct Preview {
 pub(in crate::features) struct PreviewSummary {
     pub resources: usize,
     pub migration: bool,
+    pub browser_upgrade: bool,
     pub conflicts: Vec<ConflictSummary>,
     pub deferred: Vec<String>,
+    pub categories: Vec<CategorySummary>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(in crate::features) struct CategorySummary {
+    pub category: nyaterm_core::sync_schema::selection::CloudSyncCategory,
+    pub resources: usize,
+    pub added: usize,
+    pub modified: usize,
+    pub deleted: usize,
+    pub deferred: usize,
+    pub conflicts: usize,
 }
 
 #[derive(Clone, PartialEq)]
@@ -64,7 +78,9 @@ impl Preview {
         PreviewSummary {
             resources: self.resource_count,
             migration: self.migration,
+            browser_upgrade: self.browser_upgrade,
             deferred: self.presentation.deferred.clone(),
+            categories: Vec::new(),
             conflicts: self
                 .apply
                 .plan
@@ -370,7 +386,13 @@ fn invalid() -> CloudSyncError {
         "Invalid or incompatible Cloud Sync V3 data; no data was overwritten".into(),
     )
 }
-fn store_error(error: StoreClientError) -> CloudSyncError {
+pub(super) fn publication_error(error: nyaterm_sync::protocol::PublicationError) -> CloudSyncError {
+    match error {
+        nyaterm_sync::protocol::PublicationError::Invalid => invalid(),
+        nyaterm_sync::protocol::PublicationError::Encryption(error) => error.into(),
+    }
+}
+pub(super) fn store_error(error: StoreClientError) -> CloudSyncError {
     let StoreClientError::Operation(error) = &error else {
         return CloudSyncError::LocalChangedDuringSync;
     };
@@ -389,7 +411,7 @@ fn store_error(error: StoreClientError) -> CloudSyncError {
     CloudSyncError::LocalStore(error.category().to_string())
 }
 
-fn destination(settings: &CloudSyncSettings, options: &LocalCloudSyncOptions) -> String {
+pub(super) fn destination(settings: &CloudSyncSettings, options: &LocalCloudSyncOptions) -> String {
     digest(
         format!(
             "fixed-cloud-sync-v5:{}",
@@ -686,22 +708,9 @@ fn prepare_remote_with_view(
                 }
                 return Err(invalid());
             }
-            let binding = format!("{}/{}", id.writer, id.sequence);
-            let plaintext = encryption::open(
-                options.master_password.expose_secret(),
-                "publication",
-                &binding,
-                &bytes,
-            )?;
-            let published: PublishedReplica =
-                serde_json::from_slice(&plaintext).map_err(|_| invalid())?;
-            if published.schema != 5
-                || published.writer != id.writer
-                || published.sequence != id.sequence
-            {
-                return Err(invalid());
-            }
-            published.validate_fixed().map_err(|_| invalid())?;
+            let published =
+                PublishedReplica::open_fixed(&id, &bytes, options.master_password.expose_secret())
+                    .map_err(publication_error)?;
             snapshots.push(published.replica);
             local.observed.insert(relative.into(), id);
         }
@@ -721,8 +730,14 @@ fn prepare_remote_with_view(
         .filter_map(|key| nyaterm_core::sync_schema::SyncFieldId::from_key(key))
         .filter(|field| field.field == "$present")
         .count();
+    let browser_upgrade = plan.replica.schema == 6
+        && local
+            .replica
+            .as_ref()
+            .is_none_or(|replica| replica.schema != 6);
     let mut preview = Preview {
-        migration,
+        migration: migration || browser_upgrade,
+        browser_upgrade,
         resource_count,
         resolved: false,
         presentation: PreviewSummary::default(),
@@ -988,7 +1003,7 @@ fn publish(
     })
 }
 
-fn publish_bytes(
+pub(super) fn publish_bytes(
     remote: &dyn CloudSyncRemote,
     options: &LocalCloudSyncOptions,
     pending: &PendingPublication,
@@ -1043,3 +1058,27 @@ fn publish_bytes(
 mod change_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod publication_error_tests {
+    use super::{invalid, publication_error};
+    use nyaterm_core::{CloudSyncError, PortableSnapshotError};
+    use nyaterm_sync::protocol::PublicationError;
+
+    #[test]
+    fn publication_errors_preserve_the_branch_message_and_typed_snapshot_failure() {
+        assert_eq!(
+            publication_error(PublicationError::Invalid).to_string(),
+            invalid().to_string()
+        );
+        let error = publication_error(PublicationError::Encryption(
+            PortableSnapshotError::LocalReplicaPayloadTooLarge { limit_bytes: 123 },
+        ));
+        assert!(matches!(
+            error,
+            CloudSyncError::PortableSnapshot(PortableSnapshotError::LocalReplicaPayloadTooLarge {
+                limit_bytes: 123
+            })
+        ));
+    }
+}

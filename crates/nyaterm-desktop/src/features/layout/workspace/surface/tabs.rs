@@ -22,6 +22,9 @@ use crate::features::shell::{
 };
 use crate::features::view_widgets::{connection_spinner, themed_icon};
 use nyaterm_ui::icons::resolve_connection_icon;
+use nyaterm_ui::window_chrome::title_drag_region;
+
+use crate::window_chrome::WindowChrome;
 
 use super::super::super::view_helpers::session_kind_icon_path;
 
@@ -177,11 +180,11 @@ impl SessionTabStrip {
 }
 
 impl gpui::Render for SessionTabStrip {
-    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view_id = cx.entity_id();
         self.app
             .update(cx, |app, cx| {
-                app.render_session_tab_strip(self.group.clone(), self.corners, view_id, cx)
+                app.render_session_tab_strip(self.group.clone(), self.corners, view_id, window, cx)
             })
             .unwrap_or_else(|_| div().into_any_element())
     }
@@ -603,6 +606,7 @@ impl NyaTermApp {
                 let kind = match session.kind {
                     nyaterm_transport::SessionKind::LocalPty => "Local",
                     nyaterm_transport::SessionKind::Ssh => "SSH",
+                    nyaterm_transport::SessionKind::Et => "ET",
                     nyaterm_transport::SessionKind::Mosh => "Mosh",
                     nyaterm_transport::SessionKind::Telnet => "Telnet",
                     nyaterm_transport::SessionKind::Serial => "Serial",
@@ -652,6 +656,9 @@ impl NyaTermApp {
             custom_color,
         );
         let sync_state = self.sync_input.tab_sync_state(&terminal_ids);
+        let send_preview = terminal_ids
+            .iter()
+            .any(|id| self.send_command_target_preview(id));
         let accent = rgb(accent_color);
         // Build both the strip and its drag preview from the same resolved
         // icon, including uploaded images and full-color connection assets.
@@ -706,11 +713,11 @@ impl NyaTermApp {
             .id(SharedString::from(format!("session-tab-{session_id}")))
             .debug_selector(|| format!("session-tab-{session_id}"))
             .group(tab_group_name.clone())
-            // HoverCard adds trigger-host elements between this tab and
-            // the 36px strip. The capsule itself stays shorter than the strip
-            // so its perimeter never touches the strip edge; the explicit
-            // strip-height row keeps those hosts from collapsing.
-            .h(px(36.))
+            // HoverCard adds trigger-host elements between this tab and the
+            // strip. The capsule stays shorter than the strip row so its
+            // perimeter never touches the edge; the explicit row height keeps
+            // those hover-card hosts from collapsing.
+            .h(px(self.workspace_tab_height()))
             .min_w(px(SESSION_TAB_MIN_WIDTH))
             .max_w(px(SESSION_TAB_MAX_WIDTH))
             .flex_none()
@@ -738,6 +745,15 @@ impl NyaTermApp {
                     .items_center()
                     .gap_2()
                     .relative()
+                    .when(send_preview, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_2()
+                                .border_color(rgb(palette.primary)),
+                        )
+                    })
                     .when(is_active, |this| {
                         this.border_1().border_color(rgba(0x00000000)).child(
                             div()
@@ -968,7 +984,10 @@ impl NyaTermApp {
         self.shell.prune_tab_strips(&groups);
         if let Some(view) = self.shell.tab_strip_view(&group_id) {
             return match view.downcast::<SessionTabStrip>() {
-                Ok(strip) => strip.into_any_element(),
+                Ok(strip) => {
+                    strip.update(cx, |strip, _| strip.corners = corners);
+                    strip.into_any_element()
+                }
                 Err(view) => view.into_any_element(),
             };
         }
@@ -993,10 +1012,18 @@ impl NyaTermApp {
         group_id: Option<String>,
         corners: crate::models::WorkspaceCorners,
         strip_view_id: gpui::EntityId,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let palette = self.theme_palette();
         let shell_hover_bg = self.shell_surface_color(palette.hover);
+        let integrated_tabs = self.workspace_title_tabs_integrated();
+        let tab_height = self.workspace_tab_height();
+        let action_height = if integrated_tabs {
+            self.effective_ui_metrics().form_control_height()
+        } else {
+            tab_height - 1.
+        };
         let (tab_keys, _) = group_id
             .as_deref()
             .and_then(|group| self.shell.terminal_group_tabs(group))
@@ -1111,6 +1138,9 @@ impl NyaTermApp {
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Note(id)) => {
                     self.note_strip_tab(id, index, index + 1, group_active.as_deref(), cx)
                 }
+                SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Browser(id)) => {
+                    self.browser_strip_tab(id, index, index + 1, group_active.as_deref(), cx)
+                }
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Plugin(key)) => {
                     self.plugin_strip_tab(key, index, group_active.as_deref(), cx)
                 }
@@ -1136,6 +1166,22 @@ impl NyaTermApp {
 
         let end_drop_group = group_id.clone();
         let hover_end_group = group_id.clone();
+        // Only the unused strip space is a caption: tabs retain their own drag
+        // gestures, and the surrounding drop target still accepts tab drops.
+        let title_drag_space = integrated_tabs.then(|| {
+            let on_event = cx.listener(Self::handle_title_drag_event);
+            title_drag_region(
+                div()
+                    .size_full()
+                    .relative()
+                    .debug_selector(|| "session-tab-title-drag-space".into()),
+                "session-tab-title-drag-space",
+                WindowChrome::main(window).drag,
+                window,
+                cx,
+                on_event,
+            )
+        });
         if session_count > 0 {
             let drop_workspace_id = self.workspace_id;
             tabs = tabs.child(
@@ -1147,6 +1193,7 @@ impl NyaTermApp {
                     .h_full()
                     .min_w(px(SESSION_TAB_END_DROP_TARGET_MIN_WIDTH))
                     .flex_1()
+                    .children(title_drag_space)
                     .hover(move |this| this.bg(shell_hover_bg))
                     .drag_over::<WorkspaceTabDragPayload>(move |this, payload, _, _| {
                         if payload.source_workspace_id == drop_workspace_id
@@ -1180,6 +1227,7 @@ impl NyaTermApp {
                     )))
                     .h_full()
                     .flex_1()
+                    .children(title_drag_space)
                     .drag_over::<WorkspaceTabDragPayload>(move |this, _, _, _| {
                         this.bg(shell_hover_bg)
                             .border_l_2()
@@ -1193,7 +1241,8 @@ impl NyaTermApp {
             );
         }
 
-        // Tauri TabBar trailing chrome: optional open-tabs overflow menu + new session menu.
+        // Trailing chrome: optional open-tabs overflow menu + new session menu.
+        // Integrated tabs share the title bar's bottom border and use inset actions.
         let session_actions_bounds = Rc::new(Cell::new(gpui::Bounds::default()));
         let open_tabs_label = t!("terminal.openTabs").to_string();
         let new_session_label = t!("terminal.newSession").to_string();
@@ -1204,6 +1253,9 @@ impl NyaTermApp {
             tab_strip_has_overflow || self.shell.open_tabs_menu_is_open()
         };
         let strip_key = group_id.as_deref().unwrap_or("main").to_string();
+        // Keep the fork's compact 28px glyph target, but let density and
+        // integrated title tabs shrink it when the title controls are smaller.
+        let action_size = SESSION_TAB_ACTION_GLYPH_CELL.min(action_height);
 
         // Trailing actions live in their own cell, separated from the tabs by a
         // single divider, and inset from the workspace edge so the last button
@@ -1217,7 +1269,7 @@ impl NyaTermApp {
             .ml_1()
             .pl_1()
             .pr(px(SESSION_ACTION_EDGE_INSET))
-            .border_l_1()
+            .when(!integrated_tabs, |this| this.border_l_1())
             .border_color(rgb(palette.border))
             .on_children_prepainted({
                 let bounds = session_actions_bounds.clone();
@@ -1239,7 +1291,7 @@ impl NyaTermApp {
                     "workspace-open-tabs-menu-{strip_key}"
                 )))
                 .debug_selector(|| "workspace-open-tabs-menu".to_string())
-                .size(px(SESSION_TAB_ACTION_GLYPH_CELL))
+                .size(px(action_size))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1314,7 +1366,7 @@ impl NyaTermApp {
                 "workspace-new-session-menu-{strip_key}"
             )))
             .debug_selector(|| "workspace-new-session-menu".to_string())
-            .size(px(SESSION_TAB_ACTION_GLYPH_CELL))
+            .size(px(action_size))
             .flex_none()
             .flex()
             .items_center()
@@ -1431,7 +1483,10 @@ impl NyaTermApp {
         // outermost strips round their top corners; strips inside splits stay square.
         // The terminal content below a strip never paints those corners.
         div()
-            .h(px(36.)) // Tauri TabBar: h-9
+            .h(px(tab_height))
+            .w_full()
+            .min_w_0()
+            .flex_none()
             .flex()
             .items_center()
             .when(corners.top && corners.left, |this| {

@@ -161,6 +161,12 @@ pub(super) fn set_connection_editor_select_value(
         ConnectionEditorSelect::FtpPassiveMode => {
             editor.ftp_passive_mode = value.unwrap_or_else(|| "auto".to_string());
         }
+        ConnectionEditorSelect::BrowserOpenMode => {
+            // The draft holds the stored string, not the parsed enum, so a value
+            // written by a newer build survives unless the user picks another.
+            editor.browser_open_mode = value
+                .unwrap_or_else(|| nyaterm_core::browser::BrowserOpenMode::STORED_AUTO.to_string());
+        }
         ConnectionEditorSelect::FtpFilenameEncodingMode => {
             editor.ftp_filename_encoding_mode = value.unwrap_or_else(|| "auto".to_string());
         }
@@ -193,7 +199,10 @@ pub(super) fn set_connection_editor_select_value(
         ConnectionEditorSelect::SavedPassword => {
             if matches!(
                 editor.kind,
-                ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                ConnectionKindTab::Et
+                    | ConnectionKindTab::Mosh
+                    | ConnectionKindTab::Ssh
+                    | ConnectionKindTab::Telnet
             ) {
                 editor.account_id = value;
                 editor.password_id = None;
@@ -688,7 +697,7 @@ pub(super) fn set_connection_editor_kind(
         editor.focused_field = ConnectionEditorField::Name;
     }
     editor.port = match kind {
-        ConnectionKindTab::Mosh | ConnectionKindTab::Ssh => {
+        ConnectionKindTab::Et | ConnectionKindTab::Mosh | ConnectionKindTab::Ssh => {
             if editor.port.trim().is_empty() || editor.port == "23" {
                 "22".to_string()
             } else {
@@ -844,6 +853,9 @@ pub(super) fn toggle_connection_editor_flag(
         ConnectionEditorToggle::FtpAsciiMode => editor.ftp_ascii_mode = !editor.ftp_ascii_mode,
         ConnectionEditorToggle::RawTcp => {
             editor.raw_tcp_cli = !editor.raw_tcp_cli;
+        }
+        ConnectionEditorToggle::BrowserAllowInvalidCertificates => {
+            editor.browser_allow_invalid_certificates = !editor.browser_allow_invalid_certificates;
         }
         ConnectionEditorToggle::LocalEcho => editor.local_echo = !editor.local_echo,
         ConnectionEditorToggle::LocalLineEdit => {
@@ -1152,6 +1164,24 @@ pub(super) fn editor_field_seeds(
 
     vec![
         (
+            ConnectionEditorField::EtServerPath,
+            draft.et.server_path.clone(),
+            false,
+            Literal("etterminal"),
+        ),
+        (
+            ConnectionEditorField::EtTcpHost,
+            draft.et.tcp_host.clone(),
+            false,
+            Empty,
+        ),
+        (
+            ConnectionEditorField::EtTcpPort,
+            draft.et.tcp_port.clone(),
+            false,
+            Literal("2022"),
+        ),
+        (
             ConnectionEditorField::MoshServerPath,
             draft.mosh.server_path.clone(),
             false,
@@ -1226,6 +1256,12 @@ pub(super) fn editor_field_seeds(
             draft.host.clone(),
             false,
             Literal("192.168.1.100"),
+        ),
+        (
+            ConnectionEditorField::BrowserUrl,
+            draft.browser_url.clone(),
+            false,
+            Literal("https://192.168.1.1"),
         ),
         (
             ConnectionEditorField::Port,
@@ -1571,11 +1607,17 @@ pub(super) fn set_connection_editor_field_text(
         ConnectionEditorField::NewTag => draft.new_tag = text,
         ConnectionEditorField::Description => draft.description = text,
         ConnectionEditorField::NewGroupName => draft.new_group_name = text,
+        ConnectionEditorField::EtServerPath => draft.et.server_path = text,
+        ConnectionEditorField::EtTcpHost => draft.et.tcp_host = text,
+        ConnectionEditorField::EtTcpPort => draft.et.tcp_port = text,
         ConnectionEditorField::MoshServerPath => draft.mosh.server_path = text,
         ConnectionEditorField::MoshUdpHost => draft.mosh.udp_host = text,
         ConnectionEditorField::MoshPortStart => draft.mosh.port_start = text,
         ConnectionEditorField::MoshPortEnd => draft.mosh.port_end = text,
         ConnectionEditorField::Host => draft.host = text,
+        // Stored exactly as typed; normalization happens on save, so the user's
+        // spelling is not rewritten under the cursor.
+        ConnectionEditorField::BrowserUrl => draft.browser_url = text,
         ConnectionEditorField::Port => draft.port = text,
         ConnectionEditorField::Username => {
             let changed = draft.username != text;
@@ -1584,7 +1626,8 @@ pub(super) fn set_connection_editor_field_text(
                 && draft.account_id.is_some()
                 && matches!(
                     draft.kind,
-                    ConnectionKindTab::Mosh
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
                         | ConnectionKindTab::Ssh
                         | ConnectionKindTab::Telnet
                         | ConnectionKindTab::Ftp

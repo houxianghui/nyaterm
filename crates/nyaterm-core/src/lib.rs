@@ -5,6 +5,8 @@ pub mod ai;
 pub mod app_identity;
 pub mod ascend_npu;
 pub mod assets;
+pub mod automation;
+pub mod browser;
 pub mod capabilities;
 pub mod character_encoding;
 pub mod cloud_sync;
@@ -12,6 +14,7 @@ pub mod command_draft;
 pub mod command_search;
 pub mod command_suggestion_suppression;
 pub mod completion;
+pub mod connection_list;
 pub mod connection_route;
 pub mod connection_search;
 pub mod connection_tree;
@@ -21,6 +24,7 @@ pub mod data_directory;
 pub mod diagnostics;
 pub mod document_edit;
 pub mod document_language;
+pub mod et;
 pub mod file_encoding;
 pub mod hex_document;
 pub mod keyword_highlight_presets;
@@ -47,6 +51,7 @@ pub mod ssh_keys;
 pub mod sync_schema;
 pub mod temporary_connection;
 pub mod terminal;
+pub mod terminal_macro;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod vnc_known_hosts;
@@ -187,13 +192,13 @@ pub use diagnostics::{
     LOG_FILE_PREFIX, LOG_FILE_SUFFIX, export_diagnostics_archive,
 };
 pub use keyword_highlight_presets::{
-    KEYWORD_HIGHLIGHT_QUICK_COLORS, ResolvedKeywordHighlightRule, builtin_keyword_rule_ansi,
-    builtin_keyword_rule_ids, builtin_keyword_rule_is_specialized, builtin_keyword_rule_label,
-    builtin_keyword_rule_swatch, builtin_keyword_rule_swatch_ansi, get_builtin_keyword_rules,
-    get_builtin_keyword_rules_with_ansi, keyword_highlight_color_palette,
-    keyword_highlight_content_key, keyword_highlight_rule_content_key,
-    merge_keyword_highlight_rules_for_paint, merge_keyword_highlight_rules_for_paint_with_ansi,
-    overlay_resolved_keyword_highlight_rules,
+    KEYWORD_HIGHLIGHT_QUICK_COLORS, KeywordHighlightScope, ResolvedKeywordHighlightRule,
+    builtin_keyword_rule_ansi, builtin_keyword_rule_ids, builtin_keyword_rule_is_specialized,
+    builtin_keyword_rule_label, builtin_keyword_rule_swatch, builtin_keyword_rule_swatch_ansi,
+    get_builtin_keyword_rules, get_builtin_keyword_rules_with_ansi,
+    keyword_highlight_color_palette, keyword_highlight_content_key,
+    keyword_highlight_rule_content_key, merge_keyword_highlight_rules_for_paint,
+    merge_keyword_highlight_rules_for_paint_with_ansi, overlay_resolved_keyword_highlight_rules,
 };
 pub use models::*;
 pub use natural_order::natural_compare;

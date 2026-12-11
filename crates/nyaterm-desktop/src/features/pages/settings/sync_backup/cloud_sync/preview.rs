@@ -163,6 +163,25 @@ impl SettingsPanel {
             resources = summary.resources,
             conflicts = conflicts.len()
         )));
+        for category in &summary.categories {
+            content = content.child(div().text_sm().child(t!(
+                "settings.syncCategoryPreview",
+                category = super::selection::label(category.category),
+                resources = category.resources,
+                added = category.added,
+                modified = category.modified,
+                deleted = category.deleted,
+                deferred = category.deferred,
+                conflicts = category.conflicts
+            )));
+        }
+        if summary.browser_upgrade {
+            content = content.child(
+                div()
+                    .text_sm()
+                    .child(t!("settings.syncBrowserUpgradeNotice")),
+            );
+        }
         if summary.migration {
             content = content.child(div().text_sm().child(t!("settings.syncV3MigrationNotice")));
         }
@@ -287,10 +306,9 @@ impl SettingsPanel {
                 let checkbox_members = member_indices.clone();
                 let all_members = member_indices.iter().all(|index| selection.contains(index));
                 let mut card = div()
-                    .rounded_md()
-                    .border_1()
+                    .border_t_1()
                     .border_color(rgb(palette.border))
-                    .bg(rgb(palette.surface_elevated))
+                    .bg(rgb(palette.surface))
                     .p_2()
                     .flex()
                     .flex_col()
@@ -402,7 +420,7 @@ impl SettingsPanel {
                         .rounded_md()
                         .border_1()
                         .border_color(rgb(palette.border))
-                        .bg(rgb(palette.input))
+                        .bg(rgb(palette.surface))
                         .p_2()
                         .flex()
                         .flex_col()

@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui::{AnyWindowHandle, Entity, FocusHandle};
+use gpui::{AnyWindowHandle, Entity, FocusHandle, Subscription};
 use nyaterm_core::models::credentials::CredentialCandidateKey;
 use nyaterm_core::{OtpEntry, SavedCredential, SavedPassword, SecretString, SshKey};
 use nyaterm_store::KnownHostEntry;
@@ -22,6 +22,8 @@ pub(in crate::features) struct SecurityFeatureState {
     catalog: SecurityCatalogState,
     catalog_refresh: SecurityCatalogRefresh,
     credential_access_generation: u64,
+    password_send_sequence: u64,
+    pending_password_send: Option<u64>,
     auth_tab: SecurityAuthTab,
     editors: SecurityEditorState,
     revealed: SecurityRevealedState,
@@ -100,11 +102,18 @@ struct SecurityEditorState {
     otp_qr_request_id: u64,
     password: Option<SecurityPasswordEditorState>,
     password_focus: FocusHandle,
+    password_input: AccountPasswordInputState,
     credential: Option<SecurityCredentialEditorState>,
     credential_focus: FocusHandle,
     credential_account_trigger: FocusHandle,
     request_id: u64,
     busy: bool,
+}
+
+#[derive(Default)]
+struct AccountPasswordInputState {
+    revision: u64,
+    key_subscription: Option<Subscription>,
 }
 
 /// Values the user has explicitly revealed, plus generated OTP codes.
@@ -190,6 +199,8 @@ impl SecurityFeatureState {
             catalog,
             catalog_refresh: SecurityCatalogRefresh::default(),
             credential_access_generation: 0,
+            password_send_sequence: 0,
+            pending_password_send: None,
             auth_tab: SecurityAuthTab::Keys,
             editors: SecurityEditorState {
                 key: None,
@@ -200,6 +211,7 @@ impl SecurityFeatureState {
                 otp_qr_request_id: 0,
                 password: None,
                 password_focus: focus.password_editor,
+                password_input: AccountPasswordInputState::default(),
                 credential: None,
                 credential_focus: focus.credential_editor,
                 credential_account_trigger: focus.credential_account_trigger,
@@ -329,6 +341,7 @@ impl SecurityFeatureState {
     }
 
     pub(in crate::features) fn replace_catalog_state(&mut self, catalog: SecurityCatalogState) {
+        self.pending_password_send = None;
         if self.catalog.passwords != catalog.passwords
             || self.catalog.credentials != catalog.credentials
         {
@@ -488,11 +501,13 @@ impl SecurityFeatureState {
     }
 
     pub(in crate::features) fn cancel_unlock_prompt(&mut self) {
+        self.pending_password_send = None;
         self.unlock.pending_action = None;
         self.close_unlock_prompt();
     }
 
     pub(in crate::features) fn close_master_required_prompt(&mut self) {
+        self.pending_password_send = None;
         self.unlock.generation = self.unlock.generation.wrapping_add(1);
         self.unlock.window = None;
         self.unlock.dialog = None;
@@ -804,6 +819,25 @@ impl SecurityFeatureState {
         }
         self.editors.busy = false;
         true
+    }
+
+    pub(in crate::features) fn begin_password_send(&mut self) -> u64 {
+        self.password_send_sequence = self
+            .password_send_sequence
+            .checked_add(1)
+            .expect("password send generation exhausted");
+        self.pending_password_send = Some(self.password_send_sequence);
+        self.password_send_sequence
+    }
+
+    pub(in crate::features) fn password_send_is_current(&self, request_id: u64) -> bool {
+        self.pending_password_send == Some(request_id)
+    }
+
+    pub(in crate::features) fn finish_password_send(&mut self, request_id: u64) {
+        if self.password_send_is_current(request_id) {
+            self.pending_password_send = None;
+        }
     }
 
     pub(in crate::features) fn begin_password_request(&mut self, item_id: String) -> u64 {
@@ -1147,6 +1181,46 @@ impl SecurityFeatureState {
         &self.editors.password_focus
     }
 
+    pub(in crate::features) fn set_account_password_key_subscription(
+        &mut self,
+        subscription: Subscription,
+    ) {
+        self.editors.password_input.key_subscription = Some(subscription);
+    }
+
+    pub(in crate::features) fn invalidate_account_password_reveal(&mut self) {
+        self.editors.password_input.revision = self.editors.password_input.revision.wrapping_add(1);
+    }
+
+    pub(in crate::features) fn account_password_is_stored(&self) -> bool {
+        self.password_editor().is_some_and(|editor| {
+            editor.id.is_some()
+                && editor.has_password
+                && matches!(
+                    editor.password_update,
+                    nyaterm_core::models::credentials::PasswordUpdate::Keep
+                )
+        })
+    }
+
+    pub(in crate::features) fn begin_account_password_reveal(&mut self) -> Option<(u64, u64)> {
+        if self.editor_busy() || !self.account_password_is_stored() {
+            return None;
+        }
+        self.invalidate_account_password_reveal();
+        Some((
+            self.account_editor_token()?,
+            self.editors.password_input.revision,
+        ))
+    }
+
+    pub(in crate::features) fn account_password_reveal_matches(&self, token: (u64, u64)) -> bool {
+        !self.editor_busy()
+            && self.account_password_is_stored()
+            && self.account_editor_token() == Some(token.0)
+            && self.editors.password_input.revision == token.1
+    }
+
     pub(in crate::features) fn credential_editor(&self) -> Option<&SecurityCredentialEditorState> {
         self.editors.credential.as_ref()
     }
@@ -1235,6 +1309,7 @@ impl SecurityFeatureState {
 
     pub(in crate::features) fn finish_password_editor(&mut self, status: String) {
         self.editors.password = None;
+        self.editors.password_input = AccountPasswordInputState::default();
         self.status = status;
     }
 
@@ -1298,6 +1373,9 @@ impl SecurityFeatureState {
                 }
             }
             "pw-name" | "pw-username" | "pw-value" => {
+                if id == "pw-value" {
+                    self.invalidate_account_password_reveal();
+                }
                 let Some(editor) = self.password_editor_mut() else {
                     return false;
                 };
@@ -1305,8 +1383,11 @@ impl SecurityFeatureState {
                     "pw-name" => editor.name = text,
                     "pw-username" => editor.username = text,
                     _ => {
-                        editor.password_update =
+                        editor.password_update = if text.is_empty() {
+                            nyaterm_core::models::credentials::PasswordUpdate::Remove
+                        } else {
                             nyaterm_core::models::credentials::PasswordUpdate::Replace(text.into())
+                        };
                     }
                 }
                 editor.error = None;
@@ -1356,6 +1437,7 @@ impl SecurityFeatureState {
         self.editors.key = None;
         self.editors.otp = None;
         self.editors.password = None;
+        self.editors.password_input = AccountPasswordInputState::default();
         self.editors.credential = None;
         self.editors.busy = false;
         self.editors.otp_qr_importing = false;
@@ -1387,6 +1469,7 @@ impl SecurityFeatureState {
         self.editors.request_id = self.editors.request_id.wrapping_add(1).max(1);
         self.editors.busy = false;
         self.editors.password = None;
+        self.editors.password_input = AccountPasswordInputState::default();
         self.revealed.passwords.clear();
         self.status = "password editor closed".to_string();
     }
@@ -1418,6 +1501,7 @@ impl SecurityFeatureState {
     /// Drops every revealed secret and every editor holding one.
     ///
     pub(in crate::features) fn lock_secrets(&mut self) {
+        self.pending_password_send = None;
         self.credential_access_generation = self.credential_access_generation.wrapping_add(1);
         self.public_key_prompt = None;
         self.unlock.secrets_unlocked = false;
@@ -1432,6 +1516,7 @@ impl SecurityFeatureState {
         self.editors.key = None;
         self.editors.otp = None;
         self.editors.password = None;
+        self.editors.password_input = AccountPasswordInputState::default();
         self.editors.credential = None;
         self.editors.busy = false;
         self.editors.otp_qr_importing = false;
@@ -1716,7 +1801,6 @@ mod tests {
                 password_update: nyaterm_core::models::credentials::PasswordUpdate::Replace(
                     nyaterm_core::SecretString::default(),
                 ),
-                references_expanded: false,
                 connection_origin: None,
                 error_field: None,
                 has_password: false,
@@ -1977,7 +2061,6 @@ mod tests {
                 password_update: nyaterm_core::models::credentials::PasswordUpdate::Replace(
                     "secret".to_string().into(),
                 ),
-                references_expanded: false,
                 connection_origin: None,
                 error_field: None,
                 has_password: false,
@@ -2004,7 +2087,6 @@ mod tests {
             username: "root".into(),
             password_update: PasswordUpdate::Replace("new fixture".into()),
             has_password: true,
-            references_expanded: false,
             connection_origin: Some(1),
             error_field: None,
             error: None,

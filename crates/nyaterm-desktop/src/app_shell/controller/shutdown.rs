@@ -218,6 +218,7 @@ impl DesktopController {
             .update(cx, |shell, cx| {
                 shell.app.as_ref().map(|app| {
                     app.update(cx, |app, cx| {
+                        app.dismiss_mcp_approval_notifications(cx);
                         app.shutdown_workspace_sessions();
                         app.shutdown_blocking_jobs(cx)
                     })
@@ -614,6 +615,10 @@ impl DesktopController {
         }
         device_windows.most_recent_workspace_id = self.most_recent_workspace_id;
         let recent = self.most_recent_workspace_id;
+        let layout_restore_pending = self
+            .sync_operations()
+            .replacement_gate()
+            .backup_layout_pending();
         let store = self
             .startup
             .shared_store_runtime()
@@ -622,6 +627,12 @@ impl DesktopController {
         store.try_submit_shutdown(
             u64::MAX - 1,
             store_request(StoreDomain::Shutdown, move |store| {
+                // A failed import refresh leaves the backup authoritative. Do not
+                // persist stale live windows just because the user exits instead
+                // of retrying the refresh.
+                if layout_restore_pending {
+                    return Ok(());
+                }
                 let mut manifest = store.load_workspace_restore_manifest()?;
                 for snapshot in workspace_snapshots {
                     let workspace = if let Some(index) = manifest
@@ -729,6 +740,7 @@ impl DesktopController {
             if let Ok(Some(task)) = entry.shell.update(cx, |shell, cx| {
                 shell.app.as_ref().map(|app| {
                     app.update(cx, |app, cx| {
+                        app.dismiss_mcp_approval_notifications(cx);
                         app.shutdown_workspace_sessions();
                         app.shutdown_blocking_jobs(cx)
                     })

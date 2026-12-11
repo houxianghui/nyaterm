@@ -33,6 +33,8 @@ pub enum AgentOperation {
     },
     Logout,
     Prompt {
+        history: Vec<nyaterm_core::ai::AiMessage>,
+        attachments: Vec<nyaterm_core::ai::AiAttachment>,
         text: String,
         model: Option<String>,
         binding: Option<Box<ExternalSessionBinding>>,
@@ -77,6 +79,9 @@ impl std::fmt::Debug for AgentRunResult {
 }
 
 /// All callbacks run on the caller-owned worker, never an SDK reader thread.
+/// `setup_timeout` bounds ACP initialization, session restoration and model selection.
+/// Prompt execution has no total deadline; callers retain explicit cancellation.
+/// Inspect, authentication and logout remain bounded for their entire operation.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     profile: &ExternalAgentProfile,
@@ -84,7 +89,7 @@ pub fn run(
     helper: Option<&Path>,
     mcp_environment: HashMap<String, String>,
     cancel: &AtomicBool,
-    timeout: Duration,
+    setup_timeout: Duration,
     on_event: &mut dyn FnMut(AgentEvent) -> Result<(), String>,
     on_cancel: &mut dyn FnMut(),
 ) -> Result<AgentRunResult, AgentError> {
@@ -123,7 +128,7 @@ pub fn run(
         helper,
         mcp_environment,
         cancel,
-        timeout,
+        setup_timeout,
         on_event,
         on_cancel,
     )
@@ -138,7 +143,7 @@ fn run_resolved(
     helper: Option<&Path>,
     mcp_environment: HashMap<String, String>,
     cancel: &AtomicBool,
-    timeout: Duration,
+    setup_timeout: Duration,
     on_event: &mut dyn FnMut(AgentEvent) -> Result<(), String>,
     on_cancel: &mut dyn FnMut(),
 ) -> Result<AgentRunResult, AgentError> {
@@ -239,6 +244,8 @@ fn run_resolved(
     let permission_session = active_session.clone();
     let shared_peer = peer.clone();
     let shared_outcome = outcome.clone();
+    let prompt_started = Arc::new(AtomicBool::new(false));
+    let exchange_prompt_started = prompt_started.clone();
     let profile = profile.clone();
     let cwd = cwd.to_string_lossy().into_owned();
     let server = helper.map(|helper| {
@@ -335,6 +342,7 @@ fn run_resolved(
                     server,
                     event_tx,
                     shared_session,
+                    exchange_prompt_started,
                 )
                 .await;
                 *shared_outcome.lock().unwrap() = Some(result);
@@ -347,7 +355,7 @@ fn run_resolved(
         .map_err(|_| AgentError::Transport)?;
     let result = runtime.block_on(async {
         tokio::pin!(connection);
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now() + setup_timeout;
         let mut cancelled_at = None;
         let mut timed_out = false;
         let mut result = AgentRunResult::default();
@@ -366,8 +374,9 @@ fn run_resolved(
                 Some(event) = event_rx.next() => apply_event(event, &mut result, on_event)?,
                 _ = tick.tick() => {
                     let now = tokio::time::Instant::now();
-                    if (now >= deadline || cancel.load(Ordering::Acquire)) && cancelled_at.is_none() {
-                        timed_out = now >= deadline;
+                    let setup_expired = !prompt_started.load(Ordering::Acquire) && now >= deadline;
+                    if (setup_expired || cancel.load(Ordering::Acquire)) && cancelled_at.is_none() {
+                        timed_out = setup_expired;
                         stopped.store(true, Ordering::Release);
                         on_cancel();
                         cancelled_at = Some(now);
@@ -485,6 +494,7 @@ async fn exchange(
     server: Option<Value>,
     mut events: futures::channel::mpsc::Sender<AgentEvent>,
     active_session: Arc<Mutex<Option<String>>>,
+    prompt_started: Arc<AtomicBool>,
 ) -> Result<(), AgentError> {
     let init = peer.send_request(decode::<InitializeRequest>(json!({
         "protocolVersion":1, "clientInfo":{"name":"nyaterm","version":env!("CARGO_PKG_VERSION")},
@@ -541,7 +551,7 @@ async fn exchange(
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
-    let (text, model, binding, legacy_session_id) = match operation {
+    let (text, attachments, history, model, binding, legacy_session_id) = match operation {
         AgentOperation::Inspect => return Ok(()),
         AgentOperation::Authenticate { method } => {
             peer.send_request(decode::<AuthenticateRequest>(json!({"methodId":method}))?)
@@ -561,12 +571,51 @@ async fn exchange(
             return Ok(());
         }
         AgentOperation::Prompt {
+            history,
+            attachments,
             text,
             model,
             binding,
             legacy_session_id,
-        } => (text, model, binding, legacy_session_id),
+        } => (
+            text,
+            attachments,
+            history,
+            model,
+            binding,
+            legacy_session_id,
+        ),
     };
+    let mut prompt = Vec::new();
+    let supports_images = init
+        .pointer("/agentCapabilities/promptCapabilities/image")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    for message in &history {
+        let mut resolved = Vec::new();
+        let mut text = format!(
+            "Previous {:?} message (conversation context):\n{}",
+            message.role, message.content
+        );
+        for attachment in &message.attachments {
+            if attachment.content.is_some() {
+                resolved.push(attachment.clone());
+            } else {
+                text.push_str(&nyaterm_core::ai::attachments::text_context(attachment));
+            }
+        }
+        prompt.extend(attachment_prompt(text, &resolved, supports_images)?);
+    }
+    prompt.extend(attachment_prompt(text, &attachments, supports_images)?);
+    if serde_json::to_vec(&prompt)
+        .map_err(|_| AgentError::Protocol("prompt encoding"))?
+        .len()
+        > MAX_FRAME_BYTES as usize - 4096
+    {
+        return Err(AgentError::Protocol(
+            "attachment history exceeds ACP message limit; start a new conversation",
+        ));
+    }
     let server = server.ok_or(AgentError::Configuration("NyaTerm MCP is required"))?;
     // Private-protocol histories have no evidence of strict launch policy. Preserve them
     // as readable transcripts and require an explicit new conversation from their text.
@@ -713,10 +762,13 @@ async fn exchange(
             .map_err(|_| AgentError::Protocol("model selection"))?;
         }
     }
+
+    let request = decode::<PromptRequest>(json!({"sessionId":session_id,"prompt":prompt}))?;
+    // Finish all setup, including model selection, before lifting the deadline.
+    // A turn can spend arbitrarily long thinking, running tools or awaiting approval.
+    prompt_started.store(true, Ordering::Release);
     let response = peer
-        .send_request(decode::<PromptRequest>(
-            json!({"sessionId":session_id,"prompt":[{"type":"text","text":text}]}),
-        )?)
+        .send_request(request)
         .block_task()
         .await
         .map_err(|_| AgentError::Protocol("prompt"))?;
@@ -740,5 +792,30 @@ fn model_choices(config: &Value) -> Vec<(String, String)> {
     choices
 }
 
+#[cfg(test)]
+mod attachment_tests;
 #[cfg(all(test, windows))]
 mod tests;
+
+fn attachment_prompt(
+    text: String,
+    attachments: &[nyaterm_core::ai::AiAttachment],
+    supports_images: bool,
+) -> Result<Vec<Value>, AgentError> {
+    use base64::Engine as _;
+    use nyaterm_core::ai::attachments::{is_image, text_context, validate_batch};
+    validate_batch(attachments).map_err(|_| AgentError::Protocol("invalid attachment"))?;
+    let mut parts = vec![json!({"type":"text", "text":text})];
+    for attachment in attachments {
+        if is_image(attachment) {
+            if !supports_images {
+                return Err(AgentError::UnsupportedImage);
+            }
+            parts.push(json!({"type":"image", "mimeType":attachment.mime_type,
+                "data":base64::engine::general_purpose::STANDARD.encode(&attachment.content.as_ref().expect("validated").0)}));
+        } else {
+            parts.push(json!({"type":"text", "text":text_context(attachment)}));
+        }
+    }
+    Ok(parts)
+}

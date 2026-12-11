@@ -26,7 +26,8 @@ impl NyaTermApp {
         let has_connect_failure = self.session.start_has_failed()
             || (self.shell.last_connect_failure_name().is_some()
                 && self.shell.last_connect_failure_error().is_some());
-        let show_tab_strip = !multi_leaf
+        let show_tab_strip = !self.workspace_title_tabs_integrated()
+            && !multi_leaf
             && (self.ordered_tab_session_count() > 0
                 || self.session.start_has_pending()
                 || has_connect_failure);
@@ -123,8 +124,11 @@ impl NyaTermApp {
                     .child(measurement)
                     .child(self.workspace_terminal_area(terminal_corners, cx)),
             )
-            .child(self.bottom_panel_resize_handle(cx))
-            .child(self.bottom_panel_view(cx))
+            .when(!self.workspace_focus_active(), |workspace| {
+                workspace
+                    .child(self.bottom_panel_resize_handle(cx))
+                    .child(self.bottom_panel_view(cx))
+            })
     }
 
     fn workspace_terminal_area(
@@ -188,6 +192,8 @@ impl NyaTermApp {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .flex()
+                    .flex_col()
                     .child(self.workspace_tab_session_content(active_id, corners, cx)),
             )
             .into_any_element()

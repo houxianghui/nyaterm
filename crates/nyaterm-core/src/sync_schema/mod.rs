@@ -1,7 +1,9 @@
 //! Explicit cloud data boundary. Portable backups deliberately do not use this projection.
 pub mod ai;
 pub mod encryption;
+pub mod keybindings;
 pub mod secrets;
+pub mod selection;
 mod spice;
 pub mod trust;
 
@@ -309,6 +311,19 @@ pub struct SyncProjection {
 }
 
 impl SyncProjection {
+    /// Caller-verified deletion of one resource in an otherwise incomplete
+    /// projection. This local edit marker is never a published register field.
+    /// The caller must check that the persisted record is actually absent;
+    /// an opaque or unsupported record is not deletion evidence.
+    pub fn mark_deleted(&mut self, resource: SyncResourceId) {
+        self.edited.insert(SyncFieldId::new(resource, "$deleted"));
+    }
+
+    pub fn explicitly_deleted(&self, resource: &SyncResourceId) -> bool {
+        self.edited
+            .contains(&SyncFieldId::new(resource.clone(), "$deleted"))
+    }
+
     pub fn insert(&mut self, resource: &SyncResourceId, field: &str, value: &Value) {
         self.values.insert(
             SyncFieldId::new(resource.clone(), field).key(),
@@ -419,12 +434,13 @@ fn project_connection(source: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("Connection type is missing")?;
     let endpoint_fields: &[&str] = match kind {
-        "ssh" | "mosh" => &["type", "host", "port", "username"],
+        "ssh" | "mosh" | "et" => &["type", "host", "port", "username"],
         "telnet" => &["type", "host", "port", "username"],
         "rdp" => &["type", "host", "port", "username", "domain"],
         "vnc" => &["type", "host", "port", "username"],
         "spice" => &["type", "endpoint", "username"],
         "ftp" => &["type", "host", "port", "username"],
+        "browser" => &["type", "url", "username", "open_mode"],
         "adb" => &["type", "device"],
         "local" | "local_terminal" | "serial" => &["type"],
         _ => return Err("Unsupported connection protocol".into()),
@@ -448,7 +464,7 @@ fn project_connection(source: &Value) -> Result<Value, String> {
         result["android"] = android;
     }
     result["terminal"] = pick(source, connection_fields("terminal"));
-    for name in ["sftp", "ssh_algorithms", "mosh"] {
+    for name in ["sftp", "ssh_algorithms", "mosh", "et"] {
         if let Some(value) = source.get(name).filter(|value| value.is_object()) {
             result[name] = pick(value, connection_fields(name));
         }
@@ -494,7 +510,9 @@ fn project_connection(source: &Value) -> Result<Value, String> {
         result["icon"] = pick(source, &["icon", "icon_auto_detect"]);
     }
     // Local credential material and agent endpoints are never embedded here.
-    if let Some(auth) = source.get("auth").filter(|value| !value.is_null()) {
+    if kind != "browser"
+        && let Some(auth) = source.get("auth").filter(|value| !value.is_null())
+    {
         result["authentication"] = pick(
             auth,
             &[
@@ -616,6 +634,7 @@ pub fn apply_record(kind: &str, original: &Value, projected: &Value) -> Result<V
                     | "ssh_algorithms"
                     | "auto_login"
                     | "mosh"
+                    | "et"
             )
         {
             let name = if field == "authentication" {
@@ -695,6 +714,7 @@ pub fn supports_field(kind: &str, field: &str) -> bool {
                 | "network"
                 | "post_login"
                 | "mosh"
+                | "et"
                 | "sftp"
                 | "ssh_algorithms"
                 | "telnet"
@@ -771,10 +791,19 @@ fn connection_fields(field: &str) -> &'static [&'static str] {
             "ftp_tls_version",
         ],
         "endpoint" => &[
-            "type", "host", "port", "username", "domain", "device", "endpoint",
+            "type",
+            "host",
+            "port",
+            "username",
+            "domain",
+            "device",
+            "endpoint",
+            "url",
+            "open_mode",
         ],
         "android" => &["directory", "screen"],
         "placement" => &["group_id", "sort_order", "tree_order"],
+        "et" => &["server_path", "tcp_host", "tcp_port"],
         "mosh" => &[
             "server_path",
             "udp_host",

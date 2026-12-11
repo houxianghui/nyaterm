@@ -1,3 +1,4 @@
+use crate::features::pages::settings::global_search::item as settings_search_item;
 use nyaterm_ui::radius_md;
 use rust_i18n::t;
 
@@ -18,8 +19,9 @@ impl SettingsPanel {
     ) -> AnyElement {
         div()
             .grid()
-            .grid_cols(2)
-            .gap_2()
+            .grid_cols(if self.content_width >= 620. { 2 } else { 1 })
+            .gap_x_4()
+            .gap_y_3()
             .child(self.cloud_sync_input(
                 "cloud-webdav-endpoint",
                 t!("settings.webdavEndpoint"),
@@ -66,8 +68,9 @@ impl SettingsPanel {
             .child(
                 div()
                     .grid()
-                    .grid_cols(2)
-                    .gap_2()
+                    .grid_cols(if self.content_width >= 620. { 2 } else { 1 })
+                    .gap_x_4()
+                    .gap_y_3()
                     .child(self.cloud_sync_input(
                         "cloud-s3-endpoint",
                         t!("settings.s3Endpoint"),
@@ -118,19 +121,24 @@ impl SettingsPanel {
                         cx,
                     )),
             )
-            .child(settings_form_row(
-                palette,
-                t!("settings.s3VirtualHostStyle"),
-                Some(SharedString::from(t!("settings.s3VirtualHostStyleDesc"))),
-                settings_switch_with_enabled(
+            .child(settings_search_item(
+                "settings.s3VirtualHostStyle",
+                settings_form_row(
                     palette,
-                    "cloud-s3-url-style",
-                    self.cloud_sync.settings().s3.virtual_host_style,
-                    self.cloud_sync_form_enabled(),
-                    cx.listener(|this, _, _, cx| {
-                        this.toggle_s3_virtual_host_style(cx);
-                    }),
-                ),
+                    t!("settings.s3VirtualHostStyle"),
+                    Some(SharedString::from(t!("settings.s3VirtualHostStyleDesc"))),
+                    settings_switch_with_enabled(
+                        palette,
+                        "cloud-s3-url-style",
+                        self.cloud_sync.settings().s3.virtual_host_style,
+                        self.cloud_sync_form_enabled(),
+                        cx.listener(|this, _, _, cx| {
+                            this.toggle_s3_virtual_host_style(cx);
+                        }),
+                    ),
+                )
+                .into_any_element(),
+                cx,
             ))
             .into_any_element()
     }
@@ -182,8 +190,9 @@ impl SettingsPanel {
 
         div()
             .grid()
-            .grid_cols(2)
-            .gap_2()
+            .grid_cols(if self.content_width >= 620. { 2 } else { 1 })
+            .gap_x_4()
+            .gap_y_3()
             .child(self.cloud_sync_input(
                 if provider == "google_drive" {
                     "cloud-google-drive-root"
@@ -252,8 +261,9 @@ impl SettingsPanel {
     ) -> AnyElement {
         div()
             .grid()
-            .grid_cols(2)
-            .gap_2()
+            .grid_cols(if self.content_width >= 620. { 2 } else { 1 })
+            .gap_x_4()
+            .gap_y_3()
             .child(self.cloud_sync_input(
                 "cloud-aliyun-drive-root",
                 t!("settings.providerRoot"),
@@ -313,8 +323,9 @@ impl SettingsPanel {
     ) -> AnyElement {
         div()
             .grid()
-            .grid_cols(2)
-            .gap_2()
+            .grid_cols(if self.content_width >= 620. { 2 } else { 1 })
+            .gap_x_4()
+            .gap_y_3()
             .child(
                 self.cloud_sync_input(
                     "cloud-gitee-endpoint",
@@ -386,7 +397,7 @@ impl SettingsPanel {
                         cx,
                     )),
             )
-            .child(settings_form_row(
+            .child(settings_search_item("settings.githubGistAuth", settings_form_row(
                 palette,
                 t!("settings.githubGistAuth"),
                 Some(SharedString::from(t!("settings.githubGistAuthDesc"))),
@@ -414,7 +425,7 @@ impl SettingsPanel {
                             }),
                         ))
                     }),
-            ))
+            ).into_any_element(), cx))
             .when_some(user_code, |this, code| {
                 this.child(
                     div()

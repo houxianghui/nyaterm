@@ -248,6 +248,10 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) -> Result<WorkspaceTabTransferBundle, String> {
         let session_ids = self.can_transfer_tab_tree(root_tab_id, source_revision, cx)?;
+        for session_id in &session_ids {
+            self.stop_macros_for_session(session_id, cx);
+            self.stop_scripts_for_session(session_id, cx);
+        }
         self.cancel_file_sudo_for_sessions(&session_ids, cx);
         let source_index = self.session.session_index(root_tab_id).unwrap_or(0);
         let source_active_id = self.session.active_id_owned();
@@ -390,6 +394,7 @@ impl NyaTermApp {
         self.android
             .attach_tab(android, &mut self.file_manager, cx.entity(), cx);
         self.ensure_android_clock(cx);
+        self.ensure_mtp_clock(cx);
         self.commands.accept_completion_sessions(completion);
         self.rebind_zmodem_recording();
         self.transfer.attach_sessions_from_transfer(transfer);
@@ -449,6 +454,7 @@ impl NyaTermApp {
         self.android
             .attach_tab(bundle.android, &mut self.file_manager, cx.entity(), cx);
         self.ensure_android_clock(cx);
+        self.ensure_mtp_clock(cx);
         self.commands.accept_completion_sessions(bundle.completion);
         self.rebind_zmodem_recording();
         self.transfer.attach_sessions_from_transfer(bundle.transfer);

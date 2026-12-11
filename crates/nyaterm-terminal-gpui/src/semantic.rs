@@ -1,13 +1,13 @@
 //! Bounded logical-line semantics. This is deliberately not a shell grammar or document lexer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
 use std::ops::Range;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use nyaterm_core::keyword_highlight_presets::{
-    BuiltinKeywordMatcher, ResolvedKeywordHighlightRule, builtin_keyword_matcher,
-    builtin_keyword_rule_ansi,
+    BuiltinKeywordMatcher, KeywordHighlightScope, ResolvedKeywordHighlightRule,
+    builtin_keyword_matcher, builtin_keyword_rule_ansi,
 };
 use nyaterm_terminal::terminal_is_zero_width_mark;
 
@@ -50,7 +50,133 @@ pub(super) struct SemanticMatch {
     /// The background of the rule that matched. A user rule keeps its own
     /// background; a built-in role range stays transparent.
     pub background: Option<u32>,
+    /// A session or global rule rather than a built-in role.
+    ///
+    /// The paint uses this to let an explicit user rule repaint text the
+    /// program coloured itself, while a built-in role leaves that colour alone.
+    pub user: bool,
     pub(super) permissions: bool,
+}
+
+/// One painted range: the text span and the rule that won it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KeywordPaintRange {
+    pub start: usize,
+    pub end: usize,
+    pub color: u32,
+    pub background: Option<u32>,
+    /// The range came from a user rule. See [`SemanticMatch::user`].
+    pub user: bool,
+}
+
+impl From<SemanticMatch> for KeywordPaintRange {
+    fn from(found: SemanticMatch) -> Self {
+        Self {
+            start: found.start,
+            end: found.end,
+            color: found.color,
+            background: found.background,
+            user: found.user,
+        }
+    }
+}
+
+/// The spans of a user layer, in the order the layer matched them.
+fn user_layer_spans(matches: &[(usize, usize, u32, Option<u32>)]) -> Vec<SemanticMatch> {
+    matches
+        .iter()
+        .map(|&(start, end, color, background)| SemanticMatch {
+            start,
+            end,
+            color,
+            priority: 0,
+            background,
+            user: true,
+            permissions: false,
+        })
+        .collect()
+}
+
+/// Overlay session, global and built-in matches in descending priority.
+///
+/// Each layer is already sorted and internally disjoint. Sweep its boundaries
+/// with a forward-only cursor, choosing the highest active layer between two
+/// boundaries. Even disjoint dense layers take O(input + output) work; scanning
+/// all earlier high-priority spans for each lower one would be quadratic.
+fn overlay_keyword_layers(layers: [Vec<SemanticMatch>; 3]) -> Vec<SemanticMatch> {
+    debug_assert!(layers.iter().all(|layer| {
+        layer.iter().all(|span| span.start < span.end)
+            && layer.windows(2).all(|pair| pair[0].end <= pair[1].start)
+    }));
+    if layers.iter().filter(|layer| !layer.is_empty()).count() <= 1 {
+        return layers
+            .into_iter()
+            .find(|layer| !layer.is_empty())
+            .unwrap_or_default();
+    }
+
+    let mut indices = [0; 3];
+    let mut cursor = layers
+        .iter()
+        .filter_map(|layer| layer.first().map(|span| span.start))
+        .min()
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    loop {
+        let mut next_boundary: Option<usize> = None;
+        let mut active: Option<SemanticMatch> = None;
+        for (layer, index) in layers.iter().zip(&mut indices) {
+            while layer.get(*index).is_some_and(|span| span.end <= cursor) {
+                *index += 1;
+            }
+            let Some(span) = layer.get(*index) else {
+                continue;
+            };
+            let boundary = if span.start > cursor {
+                span.start
+            } else {
+                // Layers are visited in priority order; lower ones only supply
+                // boundaries and never replace an already active higher layer.
+                active.get_or_insert(*span);
+                span.end
+            };
+            next_boundary = Some(next_boundary.map_or(boundary, |next| next.min(boundary)));
+        }
+        let Some(end) = next_boundary else { break };
+        if let Some(span) = active {
+            out.push(SemanticMatch {
+                start: cursor,
+                end,
+                ..span
+            });
+        }
+        cursor = end;
+    }
+    out
+}
+
+/// Merge neighbouring ranges that paint the same colour and background, so the
+/// paint walks as few ranges as possible.
+///
+/// Ranges of different layers never merge even when they share a colour: the
+/// paint has to keep telling a user rule from a built-in role.
+fn coalesce_painted_ranges(
+    ranges: impl Iterator<Item = KeywordPaintRange>,
+) -> Vec<KeywordPaintRange> {
+    let mut out: Vec<KeywordPaintRange> = Vec::new();
+    for range in ranges {
+        if let Some(last) = out.last_mut()
+            && last.end == range.start
+            && last.color == range.color
+            && last.background == range.background
+            && last.user == range.user
+        {
+            last.end = range.end;
+        } else {
+            out.push(range);
+        }
+    }
+    out
 }
 
 struct RegexRule {
@@ -63,12 +189,18 @@ struct RegexRule {
     option: bool,
     operator: bool,
     numeric: bool,
+    /// The rule is a user rule that shadows a built-in one. See
+    /// [`SemanticMatch::user`].
+    user: bool,
 }
 
 struct LiteralRule {
     color: u32,
     output_only: bool,
     whole_word: bool,
+    /// The rule is a user rule that shadows a built-in one. See
+    /// [`SemanticMatch::user`].
+    user: bool,
 }
 
 struct ChildColors {
@@ -81,6 +213,9 @@ struct ChildColors {
 
 pub(super) struct SemanticHighlighter {
     colors: HashMap<String, u32>,
+    /// Built-in ids whose colour and text a user rule owns. Their ranges have
+    /// to keep the user origin so the paint lets them replace program colours.
+    user_rules: HashSet<String>,
     regex: Vec<RegexRule>,
     words: Vec<LiteralRule>,
     automaton: Option<AhoCorasick>,
@@ -102,12 +237,26 @@ impl SemanticHighlighter {
         let mut regex = Vec::new();
         let mut words = Vec::new();
         let mut patterns = Vec::new();
+        // A user rule may carry the id of a built-in one (an imported or
+        // migrated rule set does). It then owns that rule: its colour replaces
+        // the built-in colour and the built-in entry must not be compiled a
+        // second time on top of it.
+        let shadowed: HashSet<&str> = rules
+            .iter()
+            .filter(|rule| rule.enabled && rule.scope != KeywordHighlightScope::System)
+            .map(|rule| rule.id.as_str())
+            .filter(|id| builtin_keyword_matcher(id).is_some())
+            .collect();
         for rule in rules.iter().filter(|r| r.enabled) {
             let Some(matcher) = builtin_keyword_matcher(&rule.id) else {
                 continue;
             };
+            if rule.scope == KeywordHighlightScope::System && shadowed.contains(rule.id.as_str()) {
+                continue;
+            }
             let color = parse_hex_rgb(&rule.color)
                 .unwrap_or(config.ansi[usize::from(builtin_keyword_rule_ansi(&rule.id))]);
+            let user = shadowed.contains(rule.id.as_str());
             colors.insert(rule.id.clone(), color);
             match matcher {
                 BuiltinKeywordMatcher::LiteralWords => {
@@ -117,6 +266,7 @@ impl SemanticHighlighter {
                             color,
                             output_only: rule.id != "builtin-constant",
                             whole_word: true,
+                            user,
                         });
                     }
                 }
@@ -151,6 +301,7 @@ impl SemanticHighlighter {
                                     rule.id.as_str(),
                                     "builtin-number" | "builtin-duration"
                                 ),
+                                user,
                             });
                         }
                     }
@@ -168,6 +319,7 @@ impl SemanticHighlighter {
         let swatch = |id| config.ansi[usize::from(builtin_keyword_rule_ansi(id))];
         Self {
             colors,
+            user_rules: shadowed.into_iter().map(str::to_string).collect(),
             regex,
             words,
             automaton,
@@ -186,6 +338,11 @@ impl SemanticHighlighter {
 
     fn color(&self, id: &str) -> Option<u32> {
         self.colors.get(id).copied()
+    }
+
+    /// Whether a user rule owns this built-in id. See [`SemanticMatch::user`].
+    fn user_rule(&self, id: &str) -> bool {
+        self.user_rules.contains(id)
     }
 
     /// The colour for a sub-match of a rule.
@@ -216,6 +373,7 @@ impl SemanticHighlighter {
                 color,
                 priority,
                 background: None,
+                user: self.user_rule(id),
                 permissions: false,
             });
         }
@@ -223,7 +381,7 @@ impl SemanticHighlighter {
 
     #[cfg(test)]
     pub fn matches(&self, line: &str, context: &SemanticContext) -> Vec<SemanticMatch> {
-        self.whole_matches(line, context, &[])
+        self.whole_matches(line, context, &[], &[])
     }
 
     #[cfg(test)]
@@ -235,14 +393,16 @@ impl SemanticHighlighter {
     ) -> Vec<(usize, usize, u32)> {
         // The three part view has no room for a background, so a user match
         // keeps a transparent one here. The paint uses
-        // `ranges_with_background`, which carries the real background.
-        let user_matches: Vec<(usize, usize, u32, Option<u32>)> = user_matches
+        // `ranges_with_background`, which carries the real background. The
+        // matches go in as the global layer: these tests exercise how user
+        // ranges merge with the built-in ones, not the session/global split.
+        let global: Vec<(usize, usize, u32, Option<u32>)> = user_matches
             .iter()
             .map(|&(start, end, color)| (start, end, color, None))
             .collect();
-        self.ranges_with_background(line, context, &user_matches)
+        self.ranges_with_background(line, context, &[], &global)
             .into_iter()
-            .map(|(start, end, color, _)| (start, end, color))
+            .map(|found| (found.start, found.end, found.color))
             .collect()
     }
 
@@ -250,58 +410,63 @@ impl SemanticHighlighter {
     ///
     /// A user rule keeps its own background and a built-in role range stays
     /// transparent, so the paint never has to guess a background from a colour.
+    /// The session layer is laid over the global layer and both are laid over
+    /// the built-in layer, so a byte belongs to the highest layer that covers
+    /// it.
     pub fn ranges_with_background(
         &self,
         line: &str,
         context: &SemanticContext,
-        user_matches: &[(usize, usize, u32, Option<u32>)],
-    ) -> Vec<(usize, usize, u32, Option<u32>)> {
-        if self.is_empty() {
-            return user_matches.to_vec();
+        session_matches: &[(usize, usize, u32, Option<u32>)],
+        global_matches: &[(usize, usize, u32, Option<u32>)],
+    ) -> Vec<KeywordPaintRange> {
+        // Only the global layer carries rules in the common case, so the
+        // overlay has nothing to resolve and the layout of the ranges cannot
+        // change. The ranges are still coalesced, so the paint sees the same
+        // shape it would after a real overlay.
+        if self.is_empty() && session_matches.is_empty() {
+            return coalesce_painted_ranges(global_matches.iter().map(
+                |&(start, end, color, background)| KeywordPaintRange {
+                    start,
+                    end,
+                    color,
+                    background,
+                    user: true,
+                },
+            ));
         }
-        let mut ranges: Vec<(usize, usize, u32, Option<u32>)> = Vec::new();
-        let mut append = |start, end, color, background| {
-            if let Some(last) = ranges.last_mut()
-                && last.1 == start
-                && last.2 == color
-                && last.3 == background
-            {
-                last.1 = end;
-            } else {
-                ranges.push((start, end, color, background));
-            }
-        };
-        for found in self.whole_matches(line, context, user_matches) {
-            if found.permissions {
-                // Permissions are one validated token. Decoration does not resolve overlaps.
-                for (index, byte) in line[found.start..found.end].bytes().enumerate() {
-                    let id = match byte {
-                        b'-' | b'.' | b'+' => "builtin-operator",
-                        _ if index == 0 => "builtin-debug",
-                        b'r' => "builtin-info",
-                        b'w' => "builtin-warn",
-                        _ => "builtin-error",
-                    };
-                    append(
-                        found.start + index,
-                        found.start + index + 1,
-                        self.child_color(id),
-                        None,
-                    );
-                }
-            } else {
-                append(found.start, found.end, found.color, found.background);
-            }
-        }
-        ranges
+        coalesce_painted_ranges(
+            self.whole_matches(line, context, session_matches, global_matches)
+                .into_iter()
+                .map(KeywordPaintRange::from),
+        )
     }
 
+    /// The matches of every layer, laid over each other.
+    ///
+    /// The layers are painted from the highest to the lowest one and a range of
+    /// a lower layer only keeps the parts that no higher layer covers. Every
+    /// byte of the line therefore belongs to the highest layer that reaches
+    /// it: a session rule outranks a global rule and a global rule outranks a
+    /// built-in one.
     fn whole_matches(
         &self,
         line: &str,
         context: &SemanticContext,
-        user_matches: &[(usize, usize, u32, Option<u32>)],
+        session_matches: &[(usize, usize, u32, Option<u32>)],
+        global_matches: &[(usize, usize, u32, Option<u32>)],
     ) -> Vec<SemanticMatch> {
+        let session = user_layer_spans(session_matches);
+        let global = user_layer_spans(global_matches);
+        let system = self.system_matches(line, context);
+        overlay_keyword_layers([session, global, system])
+    }
+
+    /// The matches of the built-in rules. They form the lowest layer.
+    fn system_matches(&self, line: &str, context: &SemanticContext) -> Vec<SemanticMatch> {
+        if self.is_empty() {
+            return Vec::new();
+        }
         // The prompt prefix is the eye's anchor for where input starts, so it is
         // derived from the line shape as well as from the shell anchors. Anchors
         // only describe the live input line: once the row scrolls back, or the
@@ -332,16 +497,6 @@ impl SemanticHighlighter {
         // Each source advances in text order. Keep one pending match per source,
         // choose the leftmost/longest whole token, then skip its interior.
         let mut sources: Vec<Box<dyn Iterator<Item = SemanticMatch> + '_>> = Vec::new();
-        sources.push(Box::new(user_matches.iter().map(
-            |&(start, end, color, background)| SemanticMatch {
-                start,
-                end,
-                color,
-                priority: 0,
-                background,
-                permissions: false,
-            },
-        )));
         // Recognised command output is parsed field by field before the generic
         // rules run, so an `ip addr` address is an address rather than whatever
         // the number rule happens to grab first (issue: highlight precision).
@@ -366,6 +521,7 @@ impl SemanticHighlighter {
                         color,
                         priority: field.priority,
                         background: None,
+                        user: self.user_rule(field.rule),
                         permissions: field.rule == "builtin-permissions",
                     })
                 });
@@ -374,6 +530,7 @@ impl SemanticHighlighter {
         if let Some(color) = self.color("builtin-number") {
             let in_input = &in_input;
             let in_prompt = &in_prompt;
+            let user = self.user_rule("builtin-number");
             // Ping sequences are counters even below ten. Keep this exception
             // in output context so ordinary single digits retain their noise filter.
             sources.push(Box::new(line.match_indices("icmp_seq=").filter_map(
@@ -391,6 +548,7 @@ impl SemanticHighlighter {
                         color,
                         priority: 80,
                         background: None,
+                        user,
                         permissions: false,
                     })
                 },
@@ -439,6 +597,7 @@ impl SemanticHighlighter {
                                             color: rule.color,
                                             priority: rule.priority,
                                             background: None,
+                                            user: rule.user,
                                             permissions: false,
                                         });
                                     }
@@ -453,6 +612,7 @@ impl SemanticHighlighter {
                                 color: rule.color,
                                 priority: rule.priority,
                                 background: None,
+                                user: rule.user,
                                 permissions: false,
                             })
                         })
@@ -474,12 +634,14 @@ impl SemanticHighlighter {
                     color: rule.color,
                     priority: 60,
                     background: None,
+                    user: rule.user,
                     permissions: false,
                 })
             })));
         }
         if let Some(color) = self.color("builtin-address") {
             let in_prompt = &in_prompt;
+            let user = self.user_rule("builtin-address");
             sources.push(Box::new(self.ipv6_candidate.find_iter(line).filter_map(
                 move |candidate| {
                     (semantic_word_boundary(line, candidate.start(), candidate.end())
@@ -491,6 +653,7 @@ impl SemanticHighlighter {
                         color,
                         priority: 30,
                         background: None,
+                        user,
                         permissions: false,
                     })
                 },
@@ -500,6 +663,7 @@ impl SemanticHighlighter {
             let mut offset = 0;
             let in_input = &in_input;
             let in_prompt = &in_prompt;
+            let user = self.user_rule("builtin-permissions");
             sources.push(Box::new(
                 line.split_inclusive(char::is_whitespace)
                     .filter_map(move |word| {
@@ -516,6 +680,7 @@ impl SemanticHighlighter {
                             color,
                             priority: 20,
                             background: None,
+                            user,
                             permissions: true,
                         })
                     }),
@@ -566,7 +731,44 @@ impl SemanticHighlighter {
             cursor = best.end;
             result.push(best);
         }
-        result
+        self.expand_permission_spans(line, result)
+    }
+
+    /// Permissions are one validated token that is coloured byte by byte.
+    ///
+    /// The expansion happens before the layers are laid over each other, so a
+    /// user rule that covers part of the token takes exactly those bytes while
+    /// the rest of the token keeps its permission colour.
+    fn expand_permission_spans(&self, line: &str, spans: Vec<SemanticMatch>) -> Vec<SemanticMatch> {
+        let mut out = Vec::with_capacity(spans.len());
+        for span in spans {
+            if !span.permissions {
+                out.push(span);
+                continue;
+            }
+            for (index, byte) in line[span.start..span.end].bytes().enumerate() {
+                let id = match byte {
+                    b'-' | b'.' | b'+' => "builtin-operator",
+                    _ if index == 0 => "builtin-debug",
+                    b'r' => "builtin-info",
+                    b'w' => "builtin-warn",
+                    _ => "builtin-error",
+                };
+                out.push(SemanticMatch {
+                    start: span.start + index,
+                    end: span.start + index + 1,
+                    color: self.child_color(id),
+                    priority: span.priority,
+                    background: span.background,
+                    // The token as a whole may be owned by a user rule, or the
+                    // user may have taken over the child rule that colours
+                    // this byte.
+                    user: span.user || self.user_rule(id),
+                    permissions: false,
+                });
+            }
+        }
+        out
     }
 
     fn prompt_sign(&self, line: &str, region: Range<usize>, out: &mut Vec<SemanticMatch>) {
@@ -756,6 +958,7 @@ impl SemanticHighlighter {
                         color: self.child_color("builtin-info"),
                         priority: 50,
                         background: None,
+                        user: self.user_rule("builtin-info"),
                         permissions: false,
                     });
                 }
@@ -964,6 +1167,9 @@ pub(super) fn fallback_prompt(line: &str) -> Option<(usize, usize)> {
     }
     Some((end - 1, end))
 }
+
+#[cfg(test)]
+mod overlay_tests;
 
 #[cfg(test)]
 mod tests;

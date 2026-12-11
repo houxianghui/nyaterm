@@ -17,7 +17,9 @@ must include explicit conversion logic and tests.
   and root-window creation.
 * `crates/nyaterm-core`: UI-independent domain models, parsing, policies, AI
   settings/risk/provider logic, schema-neutral serialization and encryption
-  contracts, command-completion fill planning and candidate merging, and shared pure logic. Do not add GPUI
+  contracts, command-completion fill planning and candidate merging, quick-command
+  variable parsing/substitution, time-injected capability idempotency,
+  and shared pure logic. Do not add GPUI
   dependencies here. Desktop authorizes and executes completion plans.
 * `crates/nyaterm-desktop`: GPUI application composition, `AppShell`,
   `NyaTermApp`, feature state, views, platform adapters, background-job
@@ -29,15 +31,24 @@ must include explicit conversion logic and tests.
     on remote-ops. Desktop owns refresh jobs, caches, host-token validation
     against the current session and SSH lease, and deferred snapshot delivery.
   * `nyaterm-file-browser-gpui`: file cells, path projections, transfer queue
-    presentation and preview components. May also depend on files and preview.
+    presentation, transfer-browser row/tree/queue components and typed interactions,
+    and preview components. May also depend on files and preview.
     Desktop owns panes, navigation, frozen operation targets and transfer jobs.
-  * `nyaterm-ai-gpui`: AI presentation contracts, layout, message/tool components
-    and approval cards. May also depend on mcp-protocol for tool names. Desktop
+  * `nyaterm-ai-gpui`: AI presentation contracts, layout, message/tool components,
+    approval cards, and immutable transcript indexing/grouping/diff plans. May also
+    depend on mcp-protocol for tool names. Desktop
     owns execution, approval validation, transcript scheduling and input entities.
-  * `nyaterm-notes-gpui`: note tree rows and editor presentation/formatting.
+  * `nyaterm-notes-gpui`: note tree rows, visible-tree projection and editor
+    presentation/formatting.
     Desktop owns document/input entities, 800ms autosave, conflicts and closing.
-  * `nyaterm-connections-gpui`: connection details and shared connection/batch
-    editor presentation. Desktop owns drafts, credentials, discovery and saving.
+  * `nyaterm-connections-gpui`: connection list panel, immutable snapshots,
+    typed interactions, menus, drag presentation, connection details, secret-free editor
+    option projections, batch field/layout metadata, and shared
+    connection/batch editor presentation. Desktop owns catalogs, drafts, input
+    entities, credentials, discovery, target validation, deferred snapshot delivery
+    and saving. Its default-off `test-support` exposes controlled drag observations
+    and render counters for desktop integration tests. Core's `connection_list`
+    owns pure list projections, sorting, cache-key contracts and import summaries.
   The default-off remote-monitor `test-support` feature exposes only fixtures
   and observations needed by desktop integration tests.
 * `crates/nyaterm-executor`: UI-independent bounded blocking executor, cancellation,
@@ -57,13 +68,19 @@ must include explicit conversion logic and tests.
   queue, history caches, user-spec loader and progressive result publication. Only core is allowed as a workspace
   dependency, including tests. Desktop injects the blocking history repository
   and event sink and owns persistence, approvals, settings and UI lifecycle.
+* `crates/nyaterm-automation-runtime`: UI-independent NyaScript parser, bounded
+  interpreter, structured tasks and streaming output matching. Only core is
+  allowed as a workspace dependency, including tests. Desktop injects connection,
+  credential and terminal capabilities and owns input authorization and UI.
+  Script source uses version 2 of the existing terminal-macro document envelope;
+  version 1 macro behavior and opaque future-document preservation remain stable.
 * `crates/nyaterm-mcp-host`: UI-independent loopback MCP service, authentication,
   client identities, cancellation routing, and atomic discovery-file I/O. It may
   depend on core and mcp-protocol only among workspace crates. Desktop injects
   discovery permissions and owns approval, capability execution, configuration
   paths, generation registration, and ephemeral credential lifetime.
 * `crates/nyaterm-agent-client`: UI-independent ACP clients for Codex, Claude Code,
-  Gemini CLI, OpenCode and custom agents, executable discovery,
+  Gemini CLI, Antigravity CLI, OpenCode and custom agents, executable discovery,
   account/version/authentication probes, and owned child
   process trees and pipe readers. Only core is allowed as a workspace dependency,
   including tests. Desktop injects MCP helper paths/environment and callbacks,
@@ -91,6 +108,11 @@ must include explicit conversion logic and tests.
   cancellation and helper progress execution are injected through callbacks.
   These adapter crates may depend on `nyaterm-core`, but not GPUI, desktop,
   store, other business crates, or each other, including in development dependencies.
+* `crates/nyaterm-browser`: UI-independent asynchronous helper supervision,
+  bounded IPC queues, process-wide admission, watchdogs and ephemeral profile
+  leases. It may depend on the pinned native protocol, never GPUI or desktop.
+  Desktop owns tabs, credential resolution, component installation and presentation.
+  WebView2 lives in the independent Browser helper in `nyaterm-plugins`.
 * `crates/nyaterm-terminal`: terminal state machine, snapshots,
   control-sequence handling, encoding, and graphics protocols. It must remain
   independent of UI frameworks.
@@ -101,11 +123,16 @@ must include explicit conversion logic and tests.
   ownership and shutdown scheduling. Transferred frame sessions are opaque;
   its default-off `test-support` feature exposes only integration fixtures.
 * `crates/nyaterm-terminal-gpui`: GPUI-specific terminal layout, input,
-  highlighting, images, and painting. Its `scrollbar`, `decorations`, `gutter` and `ime`
+  highlighting (including request keys and viewport range planning), images, and
+  painting. Its `scrollbar`, `decorations`, `gutter` and `ime`
   modules own reusable presentation; desktop retains drag/session routing,
   action-link cache selection and composition editing state.
+* `crates/nyaterm-et`: UI-independent Eternal Terminal protocol, authenticated
+  recovery, bounded replay and byte-stream client. It has no workspace dependencies.
+  Transport owns dialing, SSH bootstrap and worker lifetimes; desktop owns auxiliary
+  SSH recovery and notices. Session credentials are memory-only.
 * `crates/nyaterm-mosh`: UI-independent authenticated Mosh UDP protocol, state synchronization, framebuffer and prediction engine, adapted from NyaMosh. It has no workspace dependencies. Transport owns SSH bootstrap and worker lifetimes; desktop owns auxiliary SSH recovery.
-* `crates/nyaterm-transport`: local PTY, SSH authentication and channels, Mosh, Telnet,
+* `crates/nyaterm-transport`: local PTY, SSH authentication and channels, Mosh, ET, Telnet,
   Serial, tunnels, session lifecycle, tmux, and transfer-protocol runtime. It
   exposes file-session probe injection and must not depend on the file,
   recording, or remote-operations crates.
@@ -133,7 +160,8 @@ must include explicit conversion logic and tests.
   `presentation` owns stateless menu rows and panel
   headers. `child_window::shell` and `window_chrome` own reusable child-window
   presentation and placement; desktop injects application and platform policies.
-* `crates/nyaterm-sync`: UI-independent sync protocol and policies. Its
+* `crates/nyaterm-sync`: UI-independent sync protocol and policies, including typed
+  fixed/legacy publication decryption, parsing and identity validation. Its
   `auto_sync` schedule receives time from callers; desktop owns operations,
   task cancellation, safe-window checks, result mapping and history persistence.
 * `crates/nyaterm-store`: persistence implementation, transactions, redb
@@ -176,7 +204,7 @@ must include explicit conversion logic and tests.
   (`ironrdp-client`, `ironrdp-connector`), `russh`, `russh-sftp`, `ssh-key`
   (`RustCrypto/SSH`), `sspi-rs`,
   `picky-rs` (Picky and its ASN.1 crates),
-  `suppaftp`, `vnc-rs`, `zed` (`gpui`, `gpui_platform`), and `zmodem2`. Each branch carries
+  `suppaftp`, `vnc-rs`, `gpui` (`gpui`, `gpui_platform`), and `zmodem2`. Each branch carries
   a `NYATERM.md` recording its base revision, its patches, and how they were
   validated.
 * `temp/vendor/`: untracked, read-only copies of those sources, kept only so
@@ -186,6 +214,11 @@ must include explicit conversion logic and tests.
   the fork branch instead.
 
 ## Application Architecture
+
+Native windows use the standalone GPUI fork's explicit `App::open_window_sync`
+entry point. Workspace/session routing depends on registering a window before
+returning its workspace ID. Preserve that ordering; upstream `open_window`
+returns a cancellable task and is not a drop-in replacement for these calls.
 
 `NyaTermApp` is the central GPUI composition owner. Feature-specific state
 lives in focused structs for connections, commands, remote operations, remote
@@ -199,6 +232,12 @@ in `TerminalEditingState`; history and the runtime client stay in `CommandFeatur
 The completion feature separates input, search, interaction, fill, view and diagnostics;
 core owns candidate merging, and completion-runtime publishes caller-owned futures.
 Desktop retains path I/O, scheduling, stale-result checks and terminal fill authorization.
+
+Settings transaction baselines and dirty domains belong to
+`SettingsFeatureState.draft`; shell owns settings navigation only. Retained terminal
+snapshots, rows and window synthesis belong to the desktop surface's
+`RetainedSnapshotCache`; the surface retains authoritative history, viewport state
+and GPUI lifecycle.
 
 Persisted collections and compatibility-sensitive catalogs belong to their
 feature owners. Schema-neutral persistence formats and parsing contracts belong

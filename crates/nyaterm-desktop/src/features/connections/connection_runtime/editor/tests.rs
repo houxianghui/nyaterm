@@ -1023,7 +1023,7 @@ fn connection_test_slot_is_generation_scoped_and_cancelled_on_close() {
 }
 
 #[test]
-fn the_android_editor_tab_is_what_holds_device_discovery() {
+fn explicit_adb_discovery_is_scoped_to_the_android_editor_tab() {
     use crate::features::test_support::app_with_visible_local_session;
     use crate::models::ConnectionKindTab;
     use crate::test_support::TestAppCleanup;
@@ -1044,8 +1044,15 @@ fn the_android_editor_tab_is_what_holds_device_discovery() {
         app.sync_android_discovery();
         assert!(!app.android.holds_discovery());
 
-        // Showing the Android tab is the consumer that starts adb.
+        // The new Android editor must allow choosing MTP before installing ADB.
+        let installed_component = app.plugins.native_launch_fixture.take();
         app.connection_state.set_editor_kind(ConnectionKindTab::Adb);
+        app.prepare_android_editor_tracker(cx);
+        app.sync_android_discovery();
+        assert!(!app.android.holds_discovery());
+        // Explicit ADB refresh acquires discovery while this editor is visible.
+        app.plugins.native_launch_fixture = installed_component;
+        app.prepare_android_tracker(cx);
         app.sync_android_discovery();
         assert!(app.android.holds_discovery());
 
@@ -1056,6 +1063,7 @@ fn the_android_editor_tab_is_what_holds_device_discovery() {
 
         // Closing the editor is the other exit.
         app.connection_state.set_editor_kind(ConnectionKindTab::Adb);
+        app.prepare_android_tracker(cx);
         app.sync_android_discovery();
         assert!(app.android.holds_discovery());
         app.close_connection_editor(cx);
@@ -1130,4 +1138,121 @@ fn mosh_editor_save_preserves_credentials_settings_and_unknown_extensions() {
         build_saved_connection_from_editor(&editor),
         Err(crate::features::connections::connection_runtime::helpers::ConnectionEditorValidationError::MoshInvalid(_))
     ));
+}
+
+#[test]
+fn et_editor_save_preserves_credentials_settings_and_unknown_extensions() {
+    let original: SavedConnection = serde_json::from_value(serde_json::json!({
+        "id":"et", "name":"Et", "type":"et", "host":"example.test",
+        "username":"alice", "port":2222,
+        "et":{"server_path":"/opt/etterminal", "tcp_port":2023, "future":42},
+        "auth":{"mode":"password", "password":"fixture-password"},
+        "future_top_level":true
+    }))
+    .unwrap();
+    let root = TestTempDir::new("nyaterm-et-editor");
+    let store = ConnectionStore::open(&root).unwrap();
+    store.save_connection(&original).unwrap();
+    let mut editor = connection_editor_from_saved(original, false);
+    assert_eq!(editor.kind, crate::models::ConnectionKindTab::Et);
+    assert_eq!(editor.et.tcp_port, "2023");
+    editor.et.tcp_host = "et.example.test".into();
+    let saved = build_saved_connection_from_editor(&editor).unwrap();
+    assert!(
+        matches!(&saved.config, nyaterm_core::ConnectionType::Et { port: 2222, et, .. }
+        if et.tcp_host == "et.example.test")
+    );
+    save_editor_connection(&store, saved, None, Some(ConnectionPasswordEdit::Keep)).unwrap();
+    let saved = store.get_connection("et").unwrap().unwrap();
+    let value = serde_json::to_value(&saved).unwrap();
+    assert_eq!(value["et"]["future"], 42);
+    assert_eq!(value["future_top_level"], true);
+    let reopened = connection_editor_from_saved(saved, false);
+    assert_eq!(reopened.password, "fixture-password");
+    assert_eq!(reopened.et, editor.et);
+    editor.et.tcp_port = "0".into();
+    assert!(matches!(
+        build_saved_connection_from_editor(&editor),
+        Err(crate::features::connections::connection_runtime::helpers::ConnectionEditorValidationError::EtInvalid(_))
+    ));
+}
+
+#[test]
+fn browser_connection_stores_a_normalized_address_and_its_open_mode() {
+    let root = TestTempDir::new("nyaterm-browser-round-trip");
+    let store = ConnectionStore::open(&root).unwrap();
+    // A stored connection can carry a value written by any build, so the editor
+    // reads the raw string and only normalizes what it writes back.
+    let original: SavedConnection = serde_json::from_value(json!({
+        "id":"web", "name":"ESXi", "type":"browser",
+        "url":"https://esxi.lan:8443/ui", "open_mode":"external"
+    }))
+    .unwrap();
+    store.save_connection(&original).unwrap();
+    let mut editor =
+        connection_editor_from_saved(store.get_connection("web").unwrap().unwrap(), false);
+    assert_eq!(editor.browser_url, "https://esxi.lan:8443/ui");
+    assert_eq!(editor.browser_open_mode, "external");
+
+    // A bare host is what a user actually types; the scheme is added on save and
+    // the path after it survives untouched.
+    editor.browser_url = "esxi.lan/ui".into();
+    editor.browser_open_mode = nyaterm_core::browser::BrowserOpenMode::STORED_EMBEDDED.into();
+    let saved = build_saved_connection_from_editor(&editor).unwrap();
+    let stored_url = saved.config.browser_url().unwrap().to_string();
+    assert_eq!(stored_url, "https://esxi.lan/ui");
+    save_editor_connection(&store, saved, None, Some(ConnectionPasswordEdit::Keep)).unwrap();
+
+    let reopened =
+        connection_editor_from_saved(store.get_connection("web").unwrap().unwrap(), false);
+    assert_eq!(reopened.browser_url, "https://esxi.lan/ui");
+    assert_eq!(reopened.browser_open_mode, "embedded");
+}
+
+#[test]
+fn browser_network_settings_survive_edit_save_reload() {
+    let root = TestTempDir::new("nyaterm-browser-network");
+    let store = ConnectionStore::open(&root).unwrap();
+    // A browser connection shares the same network block as the other
+    // connection types, so an imported or synced proxy reference must not be
+    // dropped when the connection is edited.
+    let original: SavedConnection = serde_json::from_value(json!({
+        "id":"web", "name":"BMC", "type":"browser",
+        "url":"https://bmc.internal",
+        "network":{"proxy_id":"proxy", "proxy_jump_id":"jump", "host_key_alias":"retained-alias"}
+    }))
+    .unwrap();
+    store.save_connection(&original).unwrap();
+    let editor = connection_editor_from_saved(store.get_connection("web").unwrap().unwrap(), false);
+    assert_eq!(editor.proxy_id.as_deref(), Some("proxy"));
+    let built = build_saved_connection_from_editor(&editor).unwrap();
+    assert_eq!(built.network, original.network);
+    save_editor_connection(&store, built, None, Some(ConnectionPasswordEdit::Keep)).unwrap();
+    let reloaded = store.get_connection("web").unwrap().unwrap();
+    assert_eq!(reloaded.network, original.network);
+}
+
+#[test]
+fn browser_connection_rejects_an_address_it_could_not_open() {
+    let editor_source: SavedConnection = serde_json::from_value(json!({
+        "id":"web", "name":"Web", "type":"browser", "url":"https://example.com"
+    }))
+    .unwrap();
+    for (candidate, reason) in [
+        ("", "URL is empty"),
+        ("javascript:alert(1)", "scheme `javascript` is not allowed"),
+        ("https://user:pass@example.com", "url embeds credentials"),
+    ] {
+        let mut editor = connection_editor_from_saved(editor_source.clone(), false);
+        editor.browser_url = candidate.into();
+        match build_saved_connection_from_editor(&editor) {
+            Err(crate::features::connections::connection_runtime::helpers::ConnectionEditorValidationError::BrowserUrl(message)) => {
+                assert!(
+                    message.to_lowercase().contains(&reason.to_lowercase()),
+                    "{candidate:?} produced {message:?}"
+                );
+            }
+            other => panic!("{candidate:?} was accepted: {other:?}"),
+        }
+    }
 }

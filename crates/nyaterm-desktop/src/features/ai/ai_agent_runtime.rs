@@ -211,7 +211,7 @@ impl NyaTermApp {
                 track_insertion: true,
                 session_id: terminal_session_id.into(),
                 command: card.command.clone(),
-                timeout,
+                timeout: Some(timeout),
                 cancellation: tokio_util::sync::CancellationToken::new(),
                 policy,
                 reply,
@@ -237,6 +237,9 @@ impl NyaTermApp {
                 .map(|metadata| metadata.ai_execution_profile)
                 .unwrap_or(AiExecutionProfile::SendOnly)
         };
+        let target_output = self
+            .terminal_session_output_tail(session_id)
+            .unwrap_or_default();
         let configured = if self
             .session
             .session_info(session_id)
@@ -245,6 +248,7 @@ impl NyaTermApp {
                     session.kind,
                     SessionKind::Ssh
                         | SessionKind::Mosh
+                        | SessionKind::Et
                         | SessionKind::LocalPty
                         | SessionKind::Telnet
                         | SessionKind::RawTcp
@@ -252,10 +256,7 @@ impl NyaTermApp {
                         | SessionKind::Serial
                 )
             }) {
-            resolve_sql_execution_profile(
-                configured,
-                self.terminal_buffer_tail_for_session(session_id),
-            )
+            resolve_sql_execution_profile(configured, target_output)
         } else {
             configured
         };
@@ -296,12 +297,14 @@ impl NyaTermApp {
             .session_info(session_id)
             .filter(|_| !self.session.is_disconnected(session_id))
             .map(|session| match session.kind {
-                SessionKind::Mosh | SessionKind::Ssh => resolve_ssh_execution_profile_with_prompt(
-                    configured,
-                    self.ssh_session_is_configured_network_device(session_id),
-                    self.terminal_buffer_tail_for_session(session_id),
-                    prompt,
-                ),
+                SessionKind::Et | SessionKind::Mosh | SessionKind::Ssh => {
+                    resolve_ssh_execution_profile_with_prompt(
+                        configured,
+                        self.ssh_session_is_configured_network_device(session_id),
+                        target_output,
+                        prompt,
+                    )
+                }
                 SessionKind::LocalPty | SessionKind::Telnet | SessionKind::RawTcp => {
                     AiExecutionProfile::Posix
                 }
@@ -335,12 +338,14 @@ impl NyaTermApp {
             .session
             .session_info(session_id)
             .is_some_and(|session| {
-                matches!(session.kind, SessionKind::Ssh | SessionKind::Mosh)
-                    && !ssh_allows_background_execution(
-                        profile,
-                        self.ssh_session_is_configured_network_device(session_id),
-                        self.terminal_buffer_tail_for_session(session_id),
-                    )
+                matches!(
+                    session.kind,
+                    SessionKind::Ssh | SessionKind::Mosh | SessionKind::Et
+                ) && !ssh_allows_background_execution(
+                    profile,
+                    self.ssh_session_is_configured_network_device(session_id),
+                    self.terminal_buffer_tail_for_session(session_id),
+                )
             })
         {
             return Err("Background execution is unavailable for raw CLI or disabled sessions; disable Background Execution to use the existing terminal.".into());
@@ -456,7 +461,7 @@ impl NyaTermApp {
     }
 
     fn reject_ai_agent_command_card_value(&mut self, card: AiCommandCard, cx: &mut Context<Self>) {
-        if !super::ai_jobs::is_agent_command_card(&card)
+        if !nyaterm_core::ai::agent::is_agent_command_card(&card)
             || !self.ai.current_agent_command_card(&card.id)
             || !self
                 .ai

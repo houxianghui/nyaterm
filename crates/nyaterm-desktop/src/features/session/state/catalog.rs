@@ -49,6 +49,8 @@ pub(super) struct SessionCatalogTransferEntry {
 #[derive(Default)]
 pub(super) struct ActiveSessionState {
     pub(super) id: Option<String>,
+    // Detect switching away and back while a secret-send authorization is pending.
+    selection_generation: u64,
     /// Previously activated sessions, least recent first, never containing `id`.
     /// Closing the active tab hands over to the last live entry so focus returns
     /// to where the user came from instead of the leftmost tab.
@@ -90,6 +92,14 @@ pub(super) fn session_info_from_metadata(
             working_dir: config.working_dir.clone(),
             cols: config.cols,
             rows: config.rows,
+        },
+        SessionLaunchConfig::Et(config) => SessionInfo {
+            id: session_id.to_owned(),
+            name: config.ssh.name.clone(),
+            kind: SessionKind::Et,
+            working_dir: None,
+            cols: config.ssh.cols,
+            rows: config.ssh.rows,
         },
         SessionLaunchConfig::Mosh(config) => SessionInfo {
             id: session_id.to_owned(),
@@ -259,7 +269,7 @@ impl SessionFeatureState {
                 busy_action: self.busy_actions.remove(session_id),
                 remote_file: self.protocols.remote_files.remove(session_id),
                 ssh_connection: {
-                    self.protocols.mosh_auxiliary.remove(session_id);
+                    self.protocols.resilient_auxiliary.remove(session_id);
                     self.protocols.ssh_connections.remove(session_id)
                 },
                 xymodem: self.protocols.xymodem.remove(session_id),
@@ -275,7 +285,7 @@ impl SessionFeatureState {
             .as_ref()
             .is_some_and(|id| selected.contains(id))
         {
-            self.active.id = None;
+            self.clear_active_session();
         }
         let mut pending_events = VecDeque::new();
         let mut retained_events = VecDeque::new();
@@ -503,12 +513,18 @@ impl SessionFeatureState {
         session_id: &str,
     ) -> Option<FileBrowserBackendKind> {
         match self.session_info(session_id)?.kind {
-            SessionKind::AdbShell | SessionKind::AdbFiles | SessionKind::AdbScreen => {
-                Some(FileBrowserBackendKind::Adb)
-            }
+            SessionKind::AdbShell | SessionKind::AdbFiles | SessionKind::AdbScreen => Some(
+                if self.metadata(session_id).is_some_and(
+                    |m| matches!(&m.launch_config, SessionLaunchConfig::AdbFiles(c) if c.is_mtp()),
+                ) {
+                    FileBrowserBackendKind::Mtp
+                } else {
+                    FileBrowserBackendKind::Adb
+                },
+            ),
             SessionKind::LocalPty => Some(FileBrowserBackendKind::Local),
             SessionKind::Ftp => Some(FileBrowserBackendKind::Remote),
-            SessionKind::Mosh | SessionKind::Ssh => self
+            SessionKind::Et | SessionKind::Mosh | SessionKind::Ssh => self
                 .metadata(session_id)
                 .and_then(|metadata| metadata.ssh_config.as_ref())
                 .filter(|config| config.remote_file_browser_enabled())
@@ -535,6 +551,13 @@ impl SessionFeatureState {
         session_id: impl Into<String>,
     ) -> Option<String> {
         let session_id = session_id.into();
+        if self.active.id.as_deref() != Some(session_id.as_str()) {
+            self.active.selection_generation = self
+                .active
+                .selection_generation
+                .checked_add(1)
+                .expect("session selection generation exhausted");
+        }
         let previous = self.active.id.replace(session_id.clone());
         // Keep the stack free of the session that just became active, then record
         // the one it replaced as the newest fallback.
@@ -561,8 +584,20 @@ impl SessionFeatureState {
         true
     }
     pub(in crate::features) fn clear_active_session(&mut self) -> Option<String> {
+        if self.active.id.is_some() {
+            self.active.selection_generation = self
+                .active
+                .selection_generation
+                .checked_add(1)
+                .expect("session selection generation exhausted");
+        }
         self.active.id.take()
     }
+
+    pub(in crate::features) fn selection_generation(&self) -> u64 {
+        self.active.selection_generation
+    }
+
     pub(in crate::features) fn session_order(&self) -> &[String] {
         &self.order
     }
@@ -881,6 +916,10 @@ impl SessionFeatureState {
                     None => shell.to_string(),
                 })
             }
+            SessionLaunchConfig::Et(config) => Some(format!(
+                "{}@{}:{}",
+                config.ssh.username, config.ssh.host, config.ssh.port
+            )),
             SessionLaunchConfig::Mosh(config) => Some(format!(
                 "{}@{}:{}",
                 config.ssh.username, config.ssh.host, config.ssh.port

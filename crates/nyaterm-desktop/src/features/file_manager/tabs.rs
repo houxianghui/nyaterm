@@ -79,6 +79,7 @@ impl NyaTermApp {
             .file_browser_backend_support_for_session(session_id)?;
         let path = self.transfer.browser_view().path.clone();
         let path = (!path.is_empty()).then(|| RemoteFilePath {
+            mtp_object: None,
             display_path: path,
             raw_path_token: self.transfer.browser_view().raw_path_token.clone(),
         });
@@ -92,7 +93,11 @@ impl NyaTermApp {
             path
         };
         let endpoint = if let Some(config) = self.android_config_for_session(session_id) {
-            PaneEndpoint::Adb(config.device_key)
+            if config.is_mtp() {
+                PaneEndpoint::Mtp(config.device_key)
+            } else {
+                PaneEndpoint::Adb(config.device_key)
+            }
         } else if self
             .session
             .file_browser_backend_support_for_session(session_id)
@@ -110,6 +115,7 @@ impl NyaTermApp {
         restore: &FileManagerPaneRestore,
     ) -> (PaneEndpoint, Option<RemoteFilePath>) {
         let path = (!restore.path.is_empty()).then(|| RemoteFilePath {
+            mtp_object: None,
             display_path: restore.path.clone(),
             raw_path_token: restore.raw_path_token.clone(),
         });
@@ -195,6 +201,9 @@ impl NyaTermApp {
     }
 
     fn collapse_sidebars_for_file_manager(&mut self, cx: &mut Context<Self>) {
+        if self.workspace_focus_active() {
+            return;
+        }
         if !self
             .settings
             .summary()
@@ -238,6 +247,22 @@ impl NyaTermApp {
         let Some(restore) = self.file_manager.take_sidebar_restore() else {
             return;
         };
+        if let Some(base) = &mut self.shell.layout.focus_base {
+            if restore.left_open {
+                base.panels.left_panel_collapsed = restore.left_collapsed;
+                if let Some(item) = restore.left_item {
+                    base.panels.active_left_panel = Some(item.persistence_id().to_string());
+                }
+            }
+            if restore.right_open {
+                base.panels.right_panel_collapsed = restore.right_collapsed;
+                if let Some(item) = restore.right_item {
+                    base.panels.active_right_panel = Some(item.persistence_id().to_string());
+                }
+            }
+            cx.notify();
+            return;
+        }
         if restore.left_open {
             self.shell.panels.left_collapsed = restore.left_collapsed;
             if let Some(item) = restore.left_item
@@ -305,7 +330,9 @@ impl NyaTermApp {
         FileManagerPaneRestore {
             source: match &pane.endpoint {
                 PaneEndpoint::Local => FileManagerSourceRestore::Local,
-                PaneEndpoint::Adb(id) | PaneEndpoint::OfflineConnection(id) => {
+                PaneEndpoint::Mtp(id)
+                | PaneEndpoint::Adb(id)
+                | PaneEndpoint::OfflineConnection(id) => {
                     FileManagerSourceRestore::Connection { id: id.clone() }
                 }
                 PaneEndpoint::Session(session_id) => {
@@ -348,7 +375,9 @@ impl NyaTermApp {
         let mut remember = |endpoint: &PaneEndpoint, path: &RemoteFilePath| {
             let source = match endpoint {
                 PaneEndpoint::Local => FileManagerSourceRestore::Local,
-                PaneEndpoint::Adb(id) | PaneEndpoint::OfflineConnection(id) => {
+                PaneEndpoint::Mtp(id)
+                | PaneEndpoint::Adb(id)
+                | PaneEndpoint::OfflineConnection(id) => {
                     FileManagerSourceRestore::Connection { id: id.clone() }
                 }
                 PaneEndpoint::Session(session) => {
@@ -397,7 +426,7 @@ impl NyaTermApp {
         };
         let source = match &endpoint {
             PaneEndpoint::Local => Some(FileManagerSourceRestore::Local),
-            PaneEndpoint::Adb(id) | PaneEndpoint::OfflineConnection(id) => {
+            PaneEndpoint::Mtp(id) | PaneEndpoint::Adb(id) | PaneEndpoint::OfflineConnection(id) => {
                 Some(FileManagerSourceRestore::Connection { id: id.clone() })
             }
             PaneEndpoint::Session(session) => self
@@ -416,6 +445,7 @@ impl NyaTermApp {
                     .find(|entry| &entry.source == source)
             {
                 state.path = RemoteFilePath {
+                    mtp_object: None,
                     display_path: restore.path.clone(),
                     raw_path_token: restore.raw_path_token.clone(),
                 };
@@ -470,7 +500,9 @@ impl NyaTermApp {
     ) {
         match endpoint {
             PaneEndpoint::Session(session) => self.reconnect_session(session, window, cx),
-            PaneEndpoint::Adb(connection) | PaneEndpoint::OfflineConnection(connection) => {
+            PaneEndpoint::Mtp(connection)
+            | PaneEndpoint::Adb(connection)
+            | PaneEndpoint::OfflineConnection(connection) => {
                 if let Some(saved) = self.connection_state.connection_by_id(&connection).cloned() {
                     self.start_saved_connection(saved, window, cx);
                 } else {
@@ -513,6 +545,13 @@ impl NyaTermApp {
         match endpoint {
             PaneEndpoint::Local => t!("fileManager.local").to_string(),
             PaneEndpoint::Adb(key) => self.android.device_name(key),
+            PaneEndpoint::Mtp(key) => self
+                .connection_state
+                .connections()
+                .iter()
+                .find(|c| &c.id == key)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| "Android MTP".into()),
             PaneEndpoint::OfflineConnection(id) => self
                 .connection_state
                 .connection_by_id(id)

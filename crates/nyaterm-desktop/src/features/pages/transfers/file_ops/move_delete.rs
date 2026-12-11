@@ -1,4 +1,6 @@
 use crate::features::NyaTermApp;
+use crate::features::pages::transfers::confirmations::file_delete_body;
+use crate::features::view_widgets::dialogs::ConfirmationOptions;
 use crate::models::{
     TransferJobEvent, TransferJobKind, TransferJobOutput, TransferJobResult, TransferJobState,
     TransferJobStatus, TransferMoveEntry, TransferMoveState,
@@ -208,6 +210,7 @@ impl NyaTermApp {
                 }
                 self.start_sftp_move_job(
                     RemoteFilePath {
+                        mtp_object: None,
                         display_path: entry.old_path,
                         raw_path_token: entry.raw_path_token,
                     },
@@ -233,6 +236,7 @@ impl NyaTermApp {
         self.transfer.close_move_dialog();
         self.start_sftp_move_job(
             RemoteFilePath {
+                mtp_object: None,
                 display_path: state.old_path,
                 raw_path_token: state.raw_path_token,
             },
@@ -334,9 +338,9 @@ impl NyaTermApp {
             .session
             .active_file_browser_backend()
             .unwrap_or(FileBrowserBackendKind::Remote);
-        let paths = self
-            .selected_transfer_entries()
-            .into_iter()
+        let entries = self.selected_transfer_entries();
+        let paths = entries
+            .iter()
             .map(|entry| entry.remote_path())
             .filter(|path| {
                 let name = file_browser_name(backend, &path.display_path);
@@ -353,39 +357,34 @@ impl NyaTermApp {
             return;
         }
         let delete_count = paths.len();
-        let title = if delete_count == 1 {
-            t!(
-                "fileExplorer.sureDelete",
-                name = file_browser_name(backend, &paths[0].display_path)
-            )
-            .to_string()
+        let is_directory = delete_count == 1
+            && entries.iter().any(|entry| {
+                entry.path == paths[0].display_path
+                    && entry.file_type == nyaterm_files::sftp::SftpFileType::Directory
+            });
+        let action = if delete_count > 1 {
+            t!("fileExplorer.delete").to_string()
+        } else if is_directory {
+            t!("fileExplorer.deleteFolderAction").to_string()
         } else {
-            t!("fileExplorer.sureDeleteMultiple", count = delete_count).to_string()
+            t!("fileExplorer.deleteFileAction").to_string()
         };
-        let preview = paths
-            .iter()
-            .take(6)
-            .map(|path| truncate_preview(&file_browser_name(backend, &path.display_path), 72))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let remaining = delete_count.saturating_sub(6);
-        let mut detail = t!("common.deletingConfirmDesc").to_string();
-        if delete_count > 1 {
-            detail.push_str("\n\n");
-            detail.push_str(&preview);
-            if remaining > 0 {
-                detail.push('\n');
-                detail.push_str(&t!("fileExplorer.moreItems", count = remaining));
-            }
-        }
+        let title = if delete_count > 1 {
+            t!("fileExplorer.sureDeleteMultiple", count = delete_count).to_string()
+        } else if is_directory {
+            t!("fileExplorer.deleteFolderTitle").to_string()
+        } else {
+            t!("fileExplorer.deleteFileTitle").to_string()
+        };
+        let detail = file_delete_body(backend, &paths);
         self.shell
             .set_status(t!("fileTransfer.statusDeleteConfirmOpened").to_string());
-        self.open_confirm_dialog(
+        self.open_structured_confirm_dialog(
             (
                 title,
                 detail,
-                t!("fileExplorer.delete").to_string(),
-                true,
+                action,
+                ConfirmationOptions::default_action(true),
                 move |app, window, cx| {
                     app.start_sftp_delete_batch(paths.clone(), window, cx);
                     true

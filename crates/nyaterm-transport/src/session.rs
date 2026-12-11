@@ -8,9 +8,8 @@ use crate::ssh_worker::{SshCommand, TmuxCommandSender, run_ssh_worker};
 use crate::telnet_input::TelnetInputState;
 use crate::transport_io::telnet_naws::TelnetNawsWriter;
 use crate::transport_io::{
-    QueuedTransportWriter, TelnetAutoLoginState, TelnetWriterLifecycle, TelnetWriterPolicy,
-    WriteCapacity, WriterFlushPolicy, open_serial_port, spawn_serial_reader_thread,
-    spawn_tcp_reader_thread,
+    QueuedTransportWriter, TelnetAutoLoginState, TelnetWriterLifecycle, WriteCapacity,
+    WriterFlushPolicy, open_serial_port, spawn_serial_reader_thread, spawn_tcp_reader_thread,
 };
 use crate::transport_io::{
     cancel_tmux_pane_output, spawn_reader_thread, telnet_wire_size, tmux_modem_unsupported,
@@ -45,6 +44,7 @@ pub struct SessionManager {
 
 pub(crate) enum ManagedSession {
     Mosh(crate::mosh::MoshTransport),
+    Et(crate::et::EtTransport),
     Adb(crate::adb_shell::AdbTerminalTransport),
     Local(LocalPtyTransport),
     Ssh(SshChannelTransport),
@@ -126,6 +126,34 @@ pub(crate) fn should_use_interactive_login_args(program: &str) -> bool {
 }
 
 impl SessionManager {
+    pub fn create_et_session(
+        &self,
+        config: crate::et::EtSessionConfig,
+        connection: SshMultiplexHandle,
+    ) -> Result<SessionInfo, SessionError> {
+        self.ensure_reaper()?;
+        let info = SessionInfo {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: config.ssh.name.clone(),
+            kind: SessionKind::Et,
+            working_dir: None,
+            cols: config.ssh.cols,
+            rows: config.ssh.rows,
+        };
+        let transport = crate::et::EtTransport::open(
+            info.clone(),
+            config,
+            connection,
+            self.event_queue.clone(),
+        )
+        .map_err(SessionError::Et)?;
+        self.sessions
+            .lock()
+            .map_err(|_| SessionError::LockPoisoned)?
+            .insert(info.id.clone(), ManagedSession::Et(transport));
+        Ok(info)
+    }
+
     pub fn create_mosh_session(
         &self,
         config: crate::mosh::MoshSessionConfig,
@@ -251,6 +279,7 @@ impl SessionManager {
                 match &session {
                     ManagedSession::Adb(adb) => adb.stop(),
                     ManagedSession::Mosh(mosh) => mosh.stop(),
+                    ManagedSession::Et(mosh) => mosh.stop(),
                     ManagedSession::Local(local) => local.writer.command_tx.stop(),
                     ManagedSession::Tcp(tcp) => tcp.writer.command_tx.stop(),
                     ManagedSession::Serial(serial) => serial.writer.command_tx.stop(),
@@ -576,6 +605,7 @@ impl SessionManager {
                     jump: config.proxy_jump.as_deref().cloned(),
                 },
                 attempt.clone(),
+                crate::tcp_keepalive::telnet_interval(&config),
             )
             .map_err(|source| SessionError::ConnectRoute {
                 addr: addr.clone(),
@@ -591,6 +621,14 @@ impl SessionManager {
                 None,
             )
         };
+        // Routed sessions configure their network socket before entering the relay.
+        if route.is_none() {
+            crate::tcp_keepalive::configure(
+                &socket2::SockRef::from(&stream),
+                crate::tcp_keepalive::telnet_interval(&config),
+            )
+            .map_err(SessionError::ConfigureTcpKeepalive)?;
+        }
         stream.set_nodelay(true).ok();
         stream
             .set_read_timeout(Some(Duration::from_millis(250)))
@@ -639,7 +677,7 @@ impl SessionManager {
             .map_err(|_| SessionError::LockPoisoned)?;
         let auto_login =
             TelnetAutoLoginState::new(&config).map(|state| Arc::new(Mutex::new(state)));
-        let mut writer = QueuedTransportWriter::spawn_with_telnet_policy(
+        let mut writer = QueuedTransportWriter::spawn_with_lifecycle(
             session_id.clone(),
             writer_stream,
             if config.force_character_at_a_time {
@@ -648,11 +686,7 @@ impl SessionManager {
                 WriterFlushPolicy::AfterWrite
             },
             self.event_queue.clone(),
-            Some(TelnetWriterPolicy {
-                idle_interval: (!config.raw_tcp && config.keep_alive_interval_secs != 0)
-                    .then(|| Duration::from_secs(u64::from(config.keep_alive_interval_secs))),
-                lifecycle: lifecycle.clone(),
-            }),
+            Some(lifecycle.clone()),
             false,
         )
         .map_err(SessionError::Worker)?;
@@ -979,13 +1013,35 @@ impl SessionManager {
         })
     }
 
+    /// Stop Telnet's prompt-driven credentials before another input owner takes
+    /// over. The reader holds this same lock while queueing automatic replies,
+    /// so no later prompt can enqueue credentials once this returns.
+    pub fn cancel_telnet_auto_login(&self, session_id: &str) -> Result<(), SessionError> {
+        let sessions = self
+            .sessions
+            .lock()
+            .map_err(|_| SessionError::LockPoisoned)?;
+        let session = sessions
+            .get(session_id)
+            .ok_or_else(|| SessionError::NotFound(session_id.to_string()))?;
+        if let ManagedSession::Tcp(transport) = session
+            && let Some(auto_login) = transport.auto_login.as_ref()
+        {
+            let mut auto_login = auto_login.lock().map_err(|_| SessionError::LockPoisoned)?;
+            let _ = auto_login.handle_user_input(false);
+        }
+        Ok(())
+    }
+
     /// Software flow control may consume XON/XOFF in binary transfer payloads.
     pub fn supports_modem_transfer(&self, session_id: &str) -> bool {
         self.sessions.lock().is_ok_and(|sessions| {
             // Output already queued by an exited session still needs protocol filtering.
             // Session existence is checked by the eventual writer, not this policy gate.
             match sessions.get(session_id) {
-                Some(ManagedSession::TmuxPane(_) | ManagedSession::Adb(_)) => false,
+                Some(
+                    ManagedSession::TmuxPane(_) | ManagedSession::Adb(_) | ManagedSession::Et(_),
+                ) => false,
                 Some(ManagedSession::Ssh(ssh)) if ssh.tmux_active.load(Ordering::Acquire) => false,
                 Some(ManagedSession::Serial(serial)) => {
                     serial.flow_control
@@ -1006,7 +1062,8 @@ impl SessionManager {
             Some(ManagedSession::Serial(s)) => s.writer.command_tx.peak_bytes(),
             Some(ManagedSession::Ssh(s)) => s.command_tx.peak_bytes(),
             Some(ManagedSession::TmuxPane(pane)) => pane.tmux_tx.peak_bytes(),
-            Some(ManagedSession::Adb(_) | ManagedSession::Mosh(_)) | None => 0,
+            Some(ManagedSession::Adb(_) | ManagedSession::Et(_) | ManagedSession::Mosh(_))
+            | None => 0,
         }
     }
 
@@ -1108,6 +1165,7 @@ impl SessionManager {
                             Some(
                                 ManagedSession::TmuxPane(_)
                                 | ManagedSession::Adb(_)
+                                | ManagedSession::Et(_)
                                 | ManagedSession::Mosh(_),
                             ) => {
                                 return Err(SessionError::Write {
@@ -1394,6 +1452,7 @@ impl ManagedSession {
             Self::Adb(session) => session.info.clone(),
             Self::Local(session) => session.info.clone(),
             Self::Mosh(session) => session.info.clone(),
+            Self::Et(session) => session.info.clone(),
             Self::Ssh(session) => session.info.clone(),
             Self::Tcp(session) => session.info.clone(),
             Self::Serial(session) => session.info.clone(),
@@ -1407,6 +1466,7 @@ impl ManagedSession {
             Self::Local(session) => session.write(data),
             Self::Tcp(session) => session.write(data),
             Self::Mosh(session) => session.write(data),
+            Self::Et(session) => session.write(data),
             Self::Ssh(session) => session.write(data),
             Self::Serial(session) => session.write(data),
             Self::TmuxPane(pane) => pane.write(data),
@@ -1419,6 +1479,7 @@ impl ManagedSession {
             Self::Local(session) => session.write_raw(data),
             Self::Tcp(session) => session.write_raw(data),
             Self::Mosh(session) => session.write_raw(data),
+            Self::Et(session) => session.write_raw(data),
             Self::Ssh(session) => session.write_raw(data),
             Self::Serial(session) => session.write_raw(data),
             Self::TmuxPane(pane) => pane.write_raw(data),
@@ -1437,6 +1498,7 @@ impl ManagedSession {
             Self::Local(session) => session.resize(cols, rows, pixel_width, pixel_height),
             Self::Tcp(session) => session.resize(cols, rows, pixel_width, pixel_height),
             Self::Mosh(session) => session.resize(cols, rows, pixel_width, pixel_height),
+            Self::Et(session) => session.resize(cols, rows, pixel_width, pixel_height),
             Self::Ssh(session) => session.resize(cols, rows, pixel_width, pixel_height),
             Self::Serial(session) => session.resize(cols, rows, pixel_width, pixel_height),
             Self::TmuxPane(pane) => pane.resize(cols, rows, pixel_width, pixel_height),
@@ -1455,6 +1517,9 @@ impl ManagedSession {
                 let _ = session.close();
             }
             Self::Ssh(session) => {
+                let _ = session.close();
+            }
+            Self::Et(session) => {
                 let _ = session.close();
             }
             Self::Mosh(session) => {

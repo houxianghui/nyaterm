@@ -94,12 +94,16 @@ impl NyaTermApp {
             SshAlgorithmListKind::HostKey => t!("dialog.algorithmHostKeys"),
         };
         match error {
-            ConnectionEditorValidationError::MoshInvalid(reason) => (*reason).into(),
+            ConnectionEditorValidationError::EtInvalid(reason)
+            | ConnectionEditorValidationError::MoshInvalid(reason) => (*reason).into(),
             ConnectionEditorValidationError::MissingAccount => {
                 t!("passwordManager.missingAccount").into()
             }
             ConnectionEditorValidationError::AndroidSettings(error) => {
                 crate::features::android::labels::screen_validation_message(*error)
+            }
+            ConnectionEditorValidationError::AndroidUnsupported => {
+                t!("android.unsupportedSettings").into()
             }
             ConnectionEditorValidationError::AndroidDeviceRequired => {
                 t!("android.errors.deviceRequired").into()
@@ -111,6 +115,9 @@ impl NyaTermApp {
                 t!("android.errors.directoryInvalid").into()
             }
             ConnectionEditorValidationError::HostRequired => t!("dialog.hostRequired").into(),
+            // The core error already reads as a user-facing sentence such as
+            // "scheme `javascript` is not allowed; only http and https ...".
+            ConnectionEditorValidationError::BrowserUrl(reason) => reason.clone(),
             ConnectionEditorValidationError::SpiceInvalid(reason) => {
                 let key = format!("spice.validation.{reason}");
                 t!(&key).to_string()
@@ -244,9 +251,12 @@ impl NyaTermApp {
         connect_after_save: bool,
     ) -> ConnectionEditorState {
         ConnectionEditorState {
+            et: Default::default(),
             mosh: Default::default(),
             defaults_mode: false,
             android_usb: false,
+            android_mtp: false,
+            android_unsupported: false,
             android_screen: Default::default(),
             id: None,
             kind: ConnectionKindTab::Ssh,
@@ -260,6 +270,9 @@ impl NyaTermApp {
             icon_auto_detect: true,
             group_id: parent_group_id.filter(|value| !value.trim().is_empty()),
             new_group_name: String::new(),
+            browser_url: String::new(),
+            browser_open_mode: nyaterm_core::browser::BrowserOpenMode::STORED_AUTO.to_string(),
+            browser_allow_invalid_certificates: false,
             pending_group_name: None,
             pending_group_parent_id: None,
             host: String::new(),
@@ -451,13 +464,19 @@ impl NyaTermApp {
             self.new_preferred_connection_editor_state(parent_group_id, connect_after_save, cx)
         };
 
-        if editor.kind == ConnectionKindTab::Adb {
-            self.prepare_android_tracker(cx);
-        }
+        let android = editor.kind == ConnectionKindTab::Adb;
+        let mtp = editor.android_mtp;
         if editor.kind == ConnectionKindTab::Serial {
             self.request_connection_serial_ports_refresh(cx);
         }
         self.connection_state.begin_editor(editor);
+        if android {
+            if mtp {
+                self.discover_mtp_devices(cx);
+            } else {
+                self.prepare_android_editor_tracker(cx);
+            }
+        }
         self.reconcile_open_editor_password_source();
         if self.security_secrets_locked() {
             self.connection_state.clear_editor_secrets(cx);
@@ -517,10 +536,16 @@ impl NyaTermApp {
             .unwrap_or(crate::models::ConnectionEditorSection::Network);
         editor.focused_field = ConnectionEditorField::Port;
 
-        if editor.kind == ConnectionKindTab::Adb {
-            self.prepare_android_tracker(cx);
-        }
+        let android = editor.kind == ConnectionKindTab::Adb;
+        let mtp = editor.android_mtp;
         self.connection_state.begin_editor(editor);
+        if android {
+            if mtp {
+                self.discover_mtp_devices(cx);
+            } else {
+                self.prepare_android_editor_tracker(cx);
+            }
+        }
         self.connection_state.build_editor_fields(cx);
         if !self.open_connection_editor_window(cx) {
             let editor_focus = self.connection_state.editor_focus_handle();
@@ -844,7 +869,8 @@ impl NyaTermApp {
                     .is_some_and(|editor| {
                         matches!(
                             editor.kind,
-                            ConnectionKindTab::Mosh
+                            ConnectionKindTab::Et
+                                | ConnectionKindTab::Mosh
                                 | ConnectionKindTab::Ssh
                                 | ConnectionKindTab::Telnet
                         )
@@ -934,7 +960,10 @@ impl NyaTermApp {
         let editor = self.connection_state.active_editor_draft()?;
         if !matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             return None;
         }
@@ -971,9 +1000,10 @@ impl NyaTermApp {
             return;
         }
         let id = match editor.kind {
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet => {
-                editor.account_id.clone()
-            }
+            ConnectionKindTab::Et
+            | ConnectionKindTab::Mosh
+            | ConnectionKindTab::Ssh
+            | ConnectionKindTab::Telnet => editor.account_id.clone(),
             _ => editor.password_id.clone(),
         };
         let account = id.as_ref().and_then(|id| {
@@ -1116,6 +1146,10 @@ impl NyaTermApp {
             .connection_state
             .move_editor_agent_endpoint(index, direction)
         {
+            // The fields are keyed by index, so a reorder must rebuild them
+            // rather than rely on the render-time draft mirror.
+            self.connection_state
+                .rebuild_editor_forwarding_endpoint_fields(cx);
             cx.notify();
         }
     }
@@ -1235,6 +1269,7 @@ impl NyaTermApp {
             self.connection_state.sync_editor_fields_from_draft(cx);
             let kind_label = match kind {
                 ConnectionKindTab::Ssh => "SSH",
+                ConnectionKindTab::Et => "ET",
                 ConnectionKindTab::Mosh => "Mosh",
                 ConnectionKindTab::Local => &t!("dialog.localTerminal"),
                 ConnectionKindTab::Telnet => "Telnet",
@@ -1244,12 +1279,13 @@ impl NyaTermApp {
                 ConnectionKindTab::Spice => "SPICE",
                 ConnectionKindTab::Adb => "Android",
                 ConnectionKindTab::Ftp => "FTP",
+                ConnectionKindTab::Browser => "Browser",
             };
             self.shell
                 .set_status(t!("dialog.connectionTypeChanged", "type" => kind_label));
         }
         if kind == ConnectionKindTab::Adb {
-            self.prepare_android_tracker(cx);
+            self.prepare_android_editor_tracker(cx);
         } else {
             // Leaving the Android tab releases the device list's adb server.
             self.sync_android_discovery();
@@ -1777,7 +1813,8 @@ impl NyaTermApp {
                                         .is_some_and(|editor| {
                                             matches!(
                                                 editor.kind,
-                                                ConnectionKindTab::Mosh
+                                                ConnectionKindTab::Et
+                                                    | ConnectionKindTab::Mosh
                                                     | ConnectionKindTab::Ssh
                                                     | ConnectionKindTab::Telnet
                                             )

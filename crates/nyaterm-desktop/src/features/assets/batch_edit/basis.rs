@@ -117,7 +117,13 @@ fn endpoint_values(config: &ConnectionType) -> Option<(&str, u16, &str)> {
             endpoint.tls_port.or(endpoint.port).unwrap_or(0),
             username,
         )),
-        ConnectionType::Mosh {
+        ConnectionType::Et {
+            host,
+            port,
+            username,
+            ..
+        }
+        | ConnectionType::Mosh {
             host,
             port,
             username,
@@ -160,7 +166,8 @@ fn endpoint_values(config: &ConnectionType) -> Option<(&str, u16, &str)> {
 fn is_network_kind(kind: ConnectionBatchKind) -> bool {
     matches!(
         kind,
-        ConnectionBatchKind::Mosh
+        ConnectionBatchKind::Et
+            | ConnectionBatchKind::Mosh
             | ConnectionBatchKind::Ssh
             | ConnectionBatchKind::Telnet
             | ConnectionBatchKind::Rdp
@@ -189,6 +196,28 @@ pub(in crate::features) fn batch_field_in_kind(
     field: BatchFieldKey,
 ) -> bool {
     use ConnectionBatchKind::{LocalTerminal, Rdp, Serial, Ssh, Telnet, Vnc};
+    if kind == ConnectionBatchKind::Et {
+        if matches!(
+            field,
+            BatchFieldKey::EtServerPath | BatchFieldKey::EtTcpHost | BatchFieldKey::EtTcpPort
+        ) {
+            return true;
+        }
+        if field == BatchFieldKey::Encoding {
+            return true;
+        }
+        if matches!(
+            field,
+            BatchFieldKey::MoshServerPath
+                | BatchFieldKey::MoshUdpHost
+                | BatchFieldKey::MoshPortStart
+                | BatchFieldKey::MoshPortEnd
+                | BatchFieldKey::MoshPrediction
+        ) {
+            return false;
+        }
+        return batch_field_in_kind(ConnectionBatchKind::Mosh, field);
+    }
     if kind == ConnectionBatchKind::Mosh {
         if matches!(
             field,
@@ -222,6 +251,9 @@ pub(in crate::features) fn batch_field_in_kind(
         return true;
     }
     match field {
+        BatchFieldKey::EtServerPath | BatchFieldKey::EtTcpHost | BatchFieldKey::EtTcpPort => {
+            kind == ConnectionBatchKind::Et
+        }
         BatchFieldKey::MoshServerPath
         | BatchFieldKey::MoshUdpHost
         | BatchFieldKey::MoshPortStart
@@ -257,7 +289,12 @@ pub(in crate::features) fn batch_field_in_kind(
         | BatchFieldKey::SshAuthAgentEndpoint
         | BatchFieldKey::SshAuthAgentEnvironment
         | BatchFieldKey::SshAuthAgentSocket => kind == Ssh,
-        BatchFieldKey::Proxy | BatchFieldKey::ProxyJump => is_network_kind(kind),
+        // A browser page can be routed through a shared proxy or an SSH jump
+        // host: each tab's loopback relay carries credentials, commands and
+        // jump channels on the engine's behalf.
+        BatchFieldKey::Proxy | BatchFieldKey::ProxyJump => {
+            is_network_kind(kind) || kind == ConnectionBatchKind::Browser
+        }
         BatchFieldKey::ShellPath | BatchFieldKey::ShellArgs | BatchFieldKey::WorkingDir => {
             kind == LocalTerminal
         }
@@ -380,12 +417,24 @@ pub(in crate::features) fn field_display_value(
 ) -> Option<String> {
     let is_ssh = connection.config.is_ssh_backed();
     match field {
+        BatchFieldKey::EtServerPath => match &connection.config {
+            ConnectionType::Et { et, .. } => Some(et.server_path.clone()),
+            _ => None,
+        },
         BatchFieldKey::MoshServerPath => match &connection.config {
             ConnectionType::Mosh { mosh, .. } => Some(mosh.server_path.clone()),
             _ => None,
         },
+        BatchFieldKey::EtTcpHost => match &connection.config {
+            ConnectionType::Et { et, .. } => Some(et.tcp_host.clone()),
+            _ => None,
+        },
         BatchFieldKey::MoshUdpHost => match &connection.config {
             ConnectionType::Mosh { mosh, .. } => Some(mosh.udp_host.clone()),
+            _ => None,
+        },
+        BatchFieldKey::EtTcpPort => match &connection.config {
+            ConnectionType::Et { et, .. } => Some(et.tcp_port.to_string()),
             _ => None,
         },
         BatchFieldKey::MoshPortStart => match &connection.config {
@@ -581,7 +630,11 @@ pub(in crate::features) fn field_display_value(
                 .to_string(),
         ),
         BatchFieldKey::SshAuthAgentEndpoint => match &connection.config {
-            ConnectionType::Mosh {
+            ConnectionType::Et {
+                auth_agent_endpoint,
+                ..
+            }
+            | ConnectionType::Mosh {
                 auth_agent_endpoint,
                 ..
             }
@@ -607,7 +660,11 @@ pub(in crate::features) fn field_display_value(
         // currently selects the other one: the user may switch the type and the
         // value has to be editable in the same draft.
         BatchFieldKey::SshAuthAgentEnvironment => match &connection.config {
-            ConnectionType::Mosh {
+            ConnectionType::Et {
+                auth_agent_endpoint,
+                ..
+            }
+            | ConnectionType::Mosh {
                 auth_agent_endpoint,
                 ..
             }
@@ -621,7 +678,11 @@ pub(in crate::features) fn field_display_value(
             _ => None,
         },
         BatchFieldKey::SshAuthAgentSocket => match &connection.config {
-            ConnectionType::Mosh {
+            ConnectionType::Et {
+                auth_agent_endpoint,
+                ..
+            }
+            | ConnectionType::Mosh {
                 auth_agent_endpoint,
                 ..
             }
@@ -1271,7 +1332,8 @@ pub(super) fn compute_rdp_field_basis(
     let (basis, applicability) = domain_basis::rdp_field_basis_indexed(
         by_id,
         targets,
-        field.rdp_group().expect("RDP field"),
+        crate::features::assets::batch_edit::field_policy::batch_field_rdp_group(field)
+            .expect("RDP field"),
         edit,
         |connection| field_display_value(connection, field).expect("RDP field value"),
     );
@@ -1366,9 +1428,10 @@ pub(super) fn compute_batch_basis_indexed(
     (basis, values, bool_values)
 }
 
-pub(in crate::features) const BATCH_KINDS: [ConnectionBatchKind; 10] = [
+pub(in crate::features) const BATCH_KINDS: [ConnectionBatchKind; 11] = [
     ConnectionBatchKind::Ssh,
     ConnectionBatchKind::Mosh,
+    ConnectionBatchKind::Et,
     ConnectionBatchKind::Telnet,
     ConnectionBatchKind::Rdp,
     ConnectionBatchKind::Vnc,
@@ -1382,6 +1445,7 @@ pub(in crate::features) const BATCH_KINDS: [ConnectionBatchKind; 10] = [
 pub(in crate::features) fn batch_kind_value(kind: ConnectionBatchKind) -> &'static str {
     match kind {
         ConnectionBatchKind::Ssh => "ssh",
+        ConnectionBatchKind::Et => "et",
         ConnectionBatchKind::Mosh => "mosh",
         ConnectionBatchKind::Telnet => "telnet",
         ConnectionBatchKind::Rdp => "rdp",
@@ -1391,6 +1455,7 @@ pub(in crate::features) fn batch_kind_value(kind: ConnectionBatchKind) -> &'stat
         ConnectionBatchKind::LocalTerminal => "local",
         ConnectionBatchKind::Serial => "serial",
         ConnectionBatchKind::Ftp => "ftp",
+        ConnectionBatchKind::Browser => "browser",
     }
 }
 
@@ -1402,7 +1467,8 @@ pub(in crate::features) fn parse_batch_kind(value: &str) -> Option<ConnectionBat
 
 fn config_encoding(config: &ConnectionType) -> Option<&str> {
     match config {
-        ConnectionType::Ssh { encoding, .. }
+        ConnectionType::Et { encoding, .. }
+        | ConnectionType::Ssh { encoding, .. }
         | ConnectionType::LocalTerminal { encoding, .. }
         | ConnectionType::Telnet { encoding, .. }
         | ConnectionType::Serial { encoding, .. } => Some(encoding.as_str()),
@@ -1412,7 +1478,8 @@ fn config_encoding(config: &ConnectionType) -> Option<&str> {
 
 fn config_backspace(config: &ConnectionType) -> Option<&str> {
     match config {
-        ConnectionType::Mosh { backspace_mode, .. }
+        ConnectionType::Et { backspace_mode, .. }
+        | ConnectionType::Mosh { backspace_mode, .. }
         | ConnectionType::Ssh { backspace_mode, .. }
         | ConnectionType::Telnet { backspace_mode, .. }
         | ConnectionType::Serial { backspace_mode, .. } => Some(backspace_mode.as_str()),

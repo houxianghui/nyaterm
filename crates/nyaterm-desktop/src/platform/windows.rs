@@ -1,8 +1,10 @@
+use std::ffi::c_void;
 use std::sync::Once;
 
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::Window;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -10,10 +12,131 @@ use windows_sys::Win32::Graphics::Dwm::{
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
+use windows_sys::Win32::System::Power::{
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, PowerRegisterSuspendResumeNotification,
+    PowerUnregisterSuspendResumeNotification,
+};
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DEVICE_NOTIFY_CALLBACK, FLASHW_ALL, FLASHW_STOP, FLASHW_TIMERNOFG, FLASHWINFO,
+    FLASHWINFO_FLAGS, FlashWindowEx, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
+};
 use windows_sys::core::{s, w};
 
+use super::SystemPowerEvent;
+
 static NATIVE_MENU_THEME_INIT: Once = Once::new();
+
+pub(crate) fn request_continuous_window_attention(window: &impl HasWindowHandle) -> Option<isize> {
+    let hwnd = win32_hwnd(window)?;
+    flash_window(hwnd, FLASHW_ALL | FLASHW_TIMERNOFG);
+    Some(hwnd)
+}
+
+pub(crate) fn cancel_window_attention(hwnd: isize) {
+    flash_window(hwnd, FLASHW_STOP);
+}
+
+fn win32_hwnd(window: &impl HasWindowHandle) -> Option<isize> {
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return None;
+    };
+    Some(handle.hwnd.get() as isize)
+}
+
+fn flash_window(hwnd: isize, flags: FLASHWINFO_FLAGS) {
+    let info = FLASHWINFO {
+        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        hwnd: hwnd as _,
+        dwFlags: flags,
+        uCount: 0,
+        dwTimeout: 0,
+    };
+    // SAFETY: the HWND is obtained from GPUI's live raw window handle when
+    // flashing starts. If shutdown races window destruction, FlashWindowEx is
+    // still safe to call with the stale handle; it simply cannot flash it.
+    unsafe {
+        FlashWindowEx(&info);
+    }
+}
+
+struct PowerContext {
+    sender: UnboundedSender<SystemPowerEvent>,
+}
+
+/// Owns a `powrprof` suspend/resume registration for the process lifetime.
+pub(crate) struct SystemPowerObserver {
+    // The callback parameters must remain addressable: the system reads the
+    // context from its own thread later, not while registration is running.
+    _parameters: Box<DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS>,
+    _context: *mut PowerContext,
+    registration: HPOWERNOTIFY,
+}
+
+unsafe extern "system" fn power_callback(
+    context: *const c_void,
+    event_type: u32,
+    _setting: *const c_void,
+) -> u32 {
+    // SAFETY: the context always points at the PowerContext the observer owns.
+    let Some(context) = (unsafe { context.cast::<PowerContext>().as_ref() }) else {
+        return 0;
+    };
+    let event = match event_type {
+        PBT_APMSUSPEND => Some(SystemPowerEvent::Suspended),
+        PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => Some(SystemPowerEvent::Resumed),
+        _ => None,
+    };
+    if let Some(event) = event {
+        let _ = context.sender.unbounded_send(event);
+    }
+    0
+}
+
+pub(crate) fn observe_system_power()
+-> Option<(SystemPowerObserver, UnboundedReceiver<SystemPowerEvent>)> {
+    let (sender, receiver) = unbounded();
+    let mut parameters = Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(power_callback),
+        Context: std::ptr::null_mut(),
+    });
+    let context = Box::into_raw(Box::new(PowerContext { sender }));
+    parameters.Context = context.cast();
+    let mut registration: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the parameters box and context outlive the registration; the
+    // callback only reads its own channel sender.
+    let status = unsafe {
+        PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            &*parameters as *const _ as HANDLE,
+            &mut registration,
+        )
+    };
+    if status != 0 || registration.is_null() {
+        // Nothing is registered, so no system thread can observe this context.
+        unsafe { drop(Box::from_raw(context)) };
+        return None;
+    }
+    Some((
+        SystemPowerObserver {
+            _parameters: parameters,
+            _context: context,
+            registration: registration as HPOWERNOTIFY,
+        },
+        receiver,
+    ))
+}
+
+impl Drop for SystemPowerObserver {
+    fn drop(&mut self) {
+        // SAFETY: this is the handle returned by the matching registration.
+        unsafe { PowerUnregisterSuspendResumeNotification(self.registration) };
+        // A system thread may still be unwinding from power_callback after
+        // unregistration returns, so the context is deliberately leaked rather
+        // than freed underneath it.
+    }
+}
 
 pub(super) fn window_material_capabilities() -> super::WindowMaterialCapabilities {
     let composition_disabled = std::env::var("GPUI_DISABLE_DIRECT_COMPOSITION")

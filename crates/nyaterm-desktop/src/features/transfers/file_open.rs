@@ -19,6 +19,20 @@ impl NyaTermApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if entry.is_symlink() && self.transfer_entry_link_pending(&entry, endpoint.session_id()) {
+            return;
+        }
+
+        if matches!(
+            endpoint,
+            crate::features::file_manager::PaneEndpoint::Mtp(_)
+        ) {
+            self.shell
+                .set_status(nyaterm_android::mtp::ErrorCode::Unsupported.to_string());
+            cx.notify();
+            return;
+        }
+
         if let Err(error) = self.file_browser_service_for_endpoint(&endpoint) {
             self.shell
                 .set_status(crate::features::android::labels::file_error_message(&error));

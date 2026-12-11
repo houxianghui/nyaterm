@@ -304,7 +304,7 @@ pub fn request_messages(
     history: &[super::AiMessage],
 ) -> Vec<(super::AiMessageRole, String)> {
     use super::AiMessageRole;
-    let mut system = super::request_system_prompt(request).to_string();
+    let mut system = super::request_system_prompt(request, settings).into_owned();
     system.push_str(&super::prompts::run_guidance(request));
     let mut messages = vec![(AiMessageRole::System, system)];
     if !request.options.connectivity_test
@@ -337,6 +337,68 @@ pub fn request_messages(
         super::request_user_prompt(request, settings),
     ));
     messages
+}
+
+/// Structured user inputs; assistant/tool continuation remains a separate contract.
+#[derive(Clone)]
+pub enum AiInputPart {
+    Text(String),
+    Image(super::AiAttachment),
+}
+
+pub fn input_messages(
+    request: &super::AiChatRequest,
+    settings: &super::AiSettings,
+    history: &[super::AiMessage],
+) -> Vec<(super::AiMessageRole, Vec<AiInputPart>)> {
+    let mut messages = request_messages(request, settings, &[])
+        .into_iter()
+        .map(|(role, text)| (role, vec![AiInputPart::Text(text)]))
+        .collect::<Vec<_>>();
+    let mut current = messages.pop().expect("current user message");
+    if !request.options.connectivity_test
+        && let Some(session) = &request.session_id
+    {
+        let turns = history
+            .iter()
+            .filter(|message| &message.session_id == session)
+            .collect::<Vec<_>>();
+        let skip = turns
+            .len()
+            .saturating_sub(request.options.history_turns as usize);
+        for message in turns.into_iter().skip(skip) {
+            let text = match message.role {
+                super::AiMessageRole::User => message.content.clone(),
+                super::AiMessageRole::Assistant => {
+                    super::extract_text_from_assistant(&message.content)
+                }
+                super::AiMessageRole::System => continue,
+            };
+            if text.is_empty() && message.attachments.is_empty() {
+                continue;
+            }
+            let mut parts = vec![AiInputPart::Text(text)];
+            if message.role == super::AiMessageRole::User {
+                append_attachment_parts(&mut parts, &message.attachments);
+            }
+            messages.push((message.role.clone(), parts));
+        }
+    }
+    append_attachment_parts(&mut current.1, &request.attachments);
+    messages.push(current);
+    messages
+}
+
+fn append_attachment_parts(parts: &mut Vec<AiInputPart>, attachments: &[super::AiAttachment]) {
+    for attachment in attachments {
+        if attachment.content.is_some() && super::attachments::is_image(attachment) {
+            parts.push(AiInputPart::Image(attachment.clone()));
+        } else {
+            parts.push(AiInputPart::Text(super::attachments::text_context(
+                attachment,
+            )));
+        }
+    }
 }
 
 #[cfg(test)]

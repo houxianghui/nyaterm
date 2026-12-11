@@ -5,8 +5,10 @@ use std::time::Duration;
 use gpui::{Context, Window};
 
 use crate::features::formatting::{normalize_startup_command, short_id};
+use crate::features::shell::tray::minimize_window_if_supported;
 use crate::features::{AppLifecycleEvent, NyaTermApp};
 use crate::models::StartupCommandRequest;
+use crate::models::session::StartupCommandOrigin;
 use crate::terminal::INITIAL_TERMINAL_BANNER;
 use crate::terminal::initial_terminal_screen;
 
@@ -14,21 +16,45 @@ impl NyaTermApp {
     pub(in crate::features) fn schedule_startup_command(
         &mut self,
         session_id: String,
-        startup_command: StartupCommandRequest,
+        mut startup_command: StartupCommandRequest,
         cx: &mut Context<Self>,
     ) {
+        if let StartupCommandOrigin::InheritedDirectory { input_token } =
+            &mut startup_command.origin
+        {
+            if !self.settings.summary().terminal_duplicate_inherit_cwd {
+                self.terminal.cancel_pending_automatic_input(&session_id);
+                return;
+            }
+            if input_token.is_none() {
+                *input_token = Some(
+                    self.terminal
+                        .begin_directory_inheritance(session_id.clone()),
+                );
+            }
+        }
+        let waiting_for_shell_context = startup_command.is_directory_inheritance()
+            && self.commands.command_context(&session_id).is_none();
         if let Some(metadata) = self.session.metadata_mut(&session_id) {
             if metadata.disconnected
                 || metadata.ssh_runtime_mode()
                     == Some(nyaterm_core::models::ssh_runtime::SshRuntimeMode::Sftp)
             {
+                if startup_command.is_directory_inheritance() {
+                    self.terminal.cancel_pending_automatic_input(&session_id);
+                }
                 return;
             }
-            if metadata.ssh_config.is_some() && metadata.confirmed_ssh_runtime_mode.is_none() {
+            if metadata.ssh_config.is_some()
+                && (metadata.confirmed_ssh_runtime_mode.is_none() || waiting_for_shell_context)
+            {
                 metadata.pending_ssh_startup_command = Some(startup_command);
                 return;
             }
         } else {
+            if startup_command.is_directory_inheritance() {
+                self.terminal.cancel_pending_automatic_input(&session_id);
+            }
             return;
         }
         let command = normalize_startup_command(&startup_command.command);
@@ -47,6 +73,19 @@ impl NyaTermApp {
                     .await;
             }
             let _ = this.update(cx, |this, cx| {
+                if let StartupCommandOrigin::InheritedDirectory { input_token } =
+                    startup_command.origin
+                {
+                    // Consume ownership even if the new connection ended up in
+                    // a different runtime mode or the setting was disabled.
+                    if !input_token.is_some_and(|token| {
+                        this.terminal.take_directory_inheritance(&session_id, token)
+                    }) || !this.settings.summary().terminal_duplicate_inherit_cwd
+                        || !this.session_supports_directory_inheritance(&session_id)
+                    {
+                        return;
+                    }
+                }
                 if this
                     .session
                     .metadata(&session_id)
@@ -151,7 +190,7 @@ impl NyaTermApp {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
-        self.terminal.cancel_serial_reconnect_enter(&session_id);
+        self.terminal.cancel_pending_automatic_input(&session_id);
         if self.hide_referenced_session_tab(&session_id, cx) {
             return;
         }
@@ -199,8 +238,25 @@ impl NyaTermApp {
         // torn down: the remaining panes still close and the layout is still pruned.
         let mut close_error = None;
         let mut closed_any = false;
+        let mut closed_failed_remote = false;
         for close_id in &close_ids {
-            let disconnected = self.session.is_disconnected(close_id);
+            // A Failed/Disconnected remote-desktop tab is display-only: its
+            // backend ownership was already released when the session entered
+            // that state (see `drain_remote_desktop_queues`). A manager close
+            // error here can only mean a reaper hiccup or a leaked helper
+            // process; stranding the tab's UI state on that error leaves a
+            // blank orphan pane instead of the workspace, so close anyway.
+            let failed_remote = matches!(
+                self.remote_desktop.session_view_state(close_id),
+                Some(
+                    nyaterm_remote_desktop::RemoteDesktopViewState::Failed
+                        | nyaterm_remote_desktop::RemoteDesktopViewState::Disconnected
+                )
+            );
+            let disconnected = self.session.is_disconnected(close_id) || failed_remote;
+            if failed_remote {
+                closed_failed_remote = true;
+            }
             let close_result = if matches!(
                 self.android.kind(close_id),
                 Some(
@@ -281,6 +337,26 @@ impl NyaTermApp {
             self.shell
                 .set_status(format!("closed {}", short_id(&session_id)));
         }
+        // Failed start requests own their retry tabs independently of established
+        // remote-desktop sessions. Only dismiss a residual summary when no failed
+        // request remains; closing this session must never discard another request.
+        if closed_failed_remote && !self.session.start_has_failed() {
+            self.shell.clear_last_connect_failure();
+        }
+        // Closing the last tab can leave `active_id` pointing at a session that
+        // no longer exists (a stale legacy split wins the next-tab selection
+        // during pruning). An active dead session renders an empty terminal
+        // canvas, so clear it and let the workspace show its empty state.
+        let dead_active = self.session.active_id_owned().filter(|id| {
+            crate::models::WorkspaceTabId::from_layout_key(id).is_terminal_session()
+                && !self.session.has_session(id)
+                && !self.remote_desktop.is_session(id)
+                && !self.session.start_reconnect_is_pending(id)
+        });
+        if dead_active.is_some() {
+            self.session.clear_active_session();
+            self.sync_ai_active_scope(cx);
+        }
         if let Some(error) = close_error {
             self.shell.set_status(format!("close failed: {error}"));
         }
@@ -344,7 +420,17 @@ impl NyaTermApp {
             return;
         }
         let was_active = self.session.active_id() == Some(pane_id.as_str());
-        let disconnected = self.session.is_disconnected(&pane_id);
+        let disconnected = self.session.is_disconnected(&pane_id)
+            // Same display-only rule as `close_session`: a Failed/Disconnected
+            // remote-desktop pane has no backend owner left to release, so a
+            // manager close error must not strand its UI state.
+            || matches!(
+                self.remote_desktop.session_view_state(&pane_id),
+                Some(
+                    nyaterm_remote_desktop::RemoteDesktopViewState::Failed
+                        | nyaterm_remote_desktop::RemoteDesktopViewState::Disconnected
+                )
+            );
         let close_result = if self.remote_desktop.is_session(&pane_id) {
             self.close_remote_desktop_runtime(&pane_id, cx)
         } else {
@@ -414,12 +500,11 @@ impl NyaTermApp {
                 rust_i18n::t!("tray.unavailable").to_string(),
                 cx,
             );
-            // Keep the window recoverable from the taskbar when the tray cannot
-            // hide it. Explicit Quit still uses the normal shutdown path.
-            // GPUI's test window does not implement native minimization.
-            #[cfg(not(test))]
-            window.minimize_window();
-            return;
+            // Only consume the close request when the platform can minimize.
+            // Otherwise preserve the normal close guards and confirmations.
+            if minimize_window_if_supported(window) {
+                return;
+            }
         }
         self.handle_window_close_request_with_count(
             self.session.ordered_sessions().len(),
@@ -649,22 +734,25 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use gpui::{AppContext as _, EmptyView, TestAppContext};
+    use gpui::{AppContext as _, EmptyView, TestAppContext, WindowOptions};
     use nyaterm_core::test_support::TestTempDir;
 
     use crate::features::AppLifecycleEvent;
+    use crate::features::shell::tray::model::TrayAction;
     use crate::features::test_support::app_with_visible_local_session;
 
     #[derive(Clone, Copy)]
     enum CloseRequest {
         Window,
         ExplicitQuit,
+        TrayHide,
     }
 
     fn close_request_outcome(
         workspace_count: usize,
         minimize_to_tray: bool,
         confirm_on_close: bool,
+        minimizable: bool,
         request: CloseRequest,
     ) -> (usize, bool) {
         let root = TestTempDir::new("nyaterm-close-to-tray");
@@ -715,37 +803,76 @@ mod tests {
             })
         });
 
-        let (_, window_cx) = cx.add_window_view(|window, cx| {
-            let content = cx.new(|_| EmptyView);
-            nyaterm_ui::nya_root(content, window, cx)
+        let window = cx.update(|cx| {
+            cx.open_window_sync(
+                WindowOptions {
+                    is_minimizable: minimizable,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let content = cx.new(|_| EmptyView);
+                    cx.new(|cx| nyaterm_ui::nya_root(content, window, cx))
+                },
+            )
+            .unwrap()
         });
-        window_cx.update(|window, cx| {
+        cx.update_window(window.into(), |_, window, cx| {
             app.update(cx, |app, cx| match request {
                 CloseRequest::Window => app.handle_window_close_request(window, cx),
                 CloseRequest::ExplicitQuit => {
                     app.handle_window_close_request_with_count(0, window, cx)
                 }
+                CloseRequest::TrayHide => app.handle_tray_action(TrayAction::Hide, window, cx),
             });
-        });
+        })
+        .unwrap();
         cx.run_until_parked();
         let confirming = cx.read(|cx| app.read(cx).session.dialog_should_quit_after_close_all());
         (shutdown_requests.get(), confirming)
     }
 
     #[test]
-    fn last_workspace_close_keeps_running_when_minimize_to_tray_is_enabled() {
+    fn last_workspace_close_keeps_running_when_minimize_fallback_is_supported() {
         for count in [0, 1] {
             assert_eq!(
-                close_request_outcome(count, true, true, CloseRequest::Window),
+                close_request_outcome(count, true, true, true, CloseRequest::Window),
                 (0, false)
             );
         }
     }
 
     #[test]
+    fn last_workspace_close_shuts_down_when_tray_and_minimize_are_unavailable() {
+        for count in [0, 1] {
+            assert_eq!(
+                close_request_outcome(count, true, false, false, CloseRequest::Window),
+                (1, false)
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_minimize_fallback_preserves_session_close_confirmation() {
+        for count in [0, 1] {
+            assert_eq!(
+                close_request_outcome(count, true, true, false, CloseRequest::Window),
+                (0, true)
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_tray_hide_does_not_request_shutdown_or_close_confirmation() {
+        assert_eq!(
+            close_request_outcome(1, true, true, false, CloseRequest::TrayHide),
+            (0, false)
+        );
+    }
+
+    #[test]
     fn close_request_shuts_down_when_minimize_to_tray_is_disabled() {
         assert_eq!(
-            close_request_outcome(1, false, false, CloseRequest::Window),
+            close_request_outcome(1, false, false, true, CloseRequest::Window),
             (1, false)
         );
     }
@@ -753,7 +880,7 @@ mod tests {
     #[test]
     fn close_request_preserves_session_confirmation_when_minimize_to_tray_is_disabled() {
         assert_eq!(
-            close_request_outcome(1, false, true, CloseRequest::Window),
+            close_request_outcome(1, false, true, true, CloseRequest::Window),
             (0, true)
         );
     }
@@ -762,11 +889,11 @@ mod tests {
     fn multiple_workspaces_close_normally_even_when_minimize_to_tray_is_enabled() {
         for count in [2, 3] {
             assert_eq!(
-                close_request_outcome(count, true, false, CloseRequest::Window),
+                close_request_outcome(count, true, false, true, CloseRequest::Window),
                 (1, false)
             );
             assert_eq!(
-                close_request_outcome(count, true, true, CloseRequest::Window),
+                close_request_outcome(count, true, true, true, CloseRequest::Window),
                 (0, true)
             );
         }
@@ -776,7 +903,7 @@ mod tests {
     fn explicit_quit_bypasses_minimize_to_tray() {
         for count in [1, 2] {
             assert_eq!(
-                close_request_outcome(count, true, true, CloseRequest::ExplicitQuit),
+                close_request_outcome(count, true, true, true, CloseRequest::ExplicitQuit),
                 (1, false)
             );
         }

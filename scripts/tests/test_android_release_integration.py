@@ -145,16 +145,18 @@ class AndroidReleaseTests(unittest.TestCase):
                     member.type = kind
                     member.linkname = "../../escape"
                     handle.addfile(member)
-                with mock.patch.object(tarfile, "data_filter", create=True):
-                    del tarfile.data_filter
+                # Hide the feature only from the compatibility probe. Newer
+                # Python versions also use data_filter inside extractall().
+                with mock.patch.object(prepare_android, "tarfile", wraps=tarfile) as legacy_tarfile:
+                    del legacy_tarfile.data_filter
                     with self.subTest(name=name), self.assertRaises(ValueError):
                         prepare_android.extract_tar(archive, root / "output")
             with tarfile.open(archive, "w") as handle:
                 member = tarfile.TarInfo("src/file")
                 member.size = 2
                 handle.addfile(member, io.BytesIO(b"ok"))
-            with mock.patch.object(tarfile, "data_filter", create=True):
-                del tarfile.data_filter
+            with mock.patch.object(prepare_android, "tarfile", wraps=tarfile) as legacy_tarfile:
+                del legacy_tarfile.data_filter
                 self.assertEqual((prepare_android.extract_tar(archive, root / "safe") / "file").read_bytes(), b"ok")
 
     def test_shared_manifest_round_trips_and_detects_modified_adb(self):
@@ -227,10 +229,10 @@ class AndroidReleaseTests(unittest.TestCase):
                         "Name: GLIBC_2.31", interpreter,
                         "(RUNPATH) Library runpath: [" + path + "]\n(NEEDED) Shared library: [libavcodec.so.62]", ""]):
                     if accepted:
-                        focal.audit(binary, android=android)
+                        focal.audit(binary, android=android, machine="x86_64")
                     else:
                         with self.assertRaises(ValueError):
-                            focal.audit(binary, android=android)
+                            focal.audit(binary, android=android, machine="x86_64")
 
 
 if __name__ == "__main__":

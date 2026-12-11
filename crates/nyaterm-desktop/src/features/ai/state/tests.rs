@@ -314,17 +314,40 @@ fn native_questions_keep_the_owner_run_across_scope_switches_and_reject_stale_an
     let questions = serde_json::from_value(call.arguments["questions"].clone()).unwrap();
     let (run_id, _, _) = state.begin_native_call(call).unwrap();
     state.wait_native_user(questions).unwrap();
-    assert!(state.native_answers(&run_id, &call_id).is_none());
+    assert!(state.native_answers(&run_id, &call_id, &[]).is_none());
     state.switch_scope("terminal:b");
-    assert!(!state.set_native_answer(&run_id, &call_id, "choice", "web".into()));
+    assert!(
+        state
+            .native_answers(&run_id, &call_id, &[("choice".into(), "web".into())])
+            .is_none()
+    );
     state.switch_scope("terminal:a");
     assert_eq!(
         state.native_run_view().unwrap().status,
         AgentRunStatus::WaitingForUser
     );
-    assert!(!state.set_native_answer(&run_id, "stale-call", "choice", "web".into()));
-    assert!(state.set_native_answer(&run_id, &call_id, "choice", "web".into()));
-    let value = state.native_answers(&run_id, &call_id).unwrap();
+    let answers = vec![("choice".into(), "web".into())];
+    assert!(
+        state
+            .native_answers(&run_id, "stale-call", &answers)
+            .is_none()
+    );
+    for invalid in [
+        vec![("choice".into(), "  ".into())],
+        vec![("unknown".into(), "web".into())],
+        vec![
+            ("choice".into(), "web".into()),
+            ("choice".into(), "db".into()),
+        ],
+        vec![
+            ("choice".into(), "web".into()),
+            ("unknown".into(), "db".into()),
+        ],
+    ] {
+        assert!(state.native_answers(&run_id, &call_id, &invalid).is_none());
+    }
+    let value = state.native_answers(&run_id, &call_id, &answers).unwrap();
+    assert_eq!(value, json!({"answers": {"choice": "web"}}));
     let result = AgentToolResult {
         call_id: call_id.clone(),
         value,
@@ -634,6 +657,7 @@ fn conversation_title_uses_the_first_nonempty_user_message_without_cutting_unico
     .enumerate()
     {
         state.chat.messages.push(Arc::new(AiMessage {
+            attachments: Vec::new(),
             id: format!("message-{index}"),
             session_id: state.chat_session_id().into(),
             role,
@@ -1327,6 +1351,7 @@ fn history_completion_updates_history_and_chat_atomically() {
         backend_metadata: None,
     }];
     state.chat.messages.push(Arc::new(AiMessage {
+        attachments: Vec::new(),
         id: "assistant-a".to_string(),
         session_id: "session-a".to_string(),
         role: AiMessageRole::Assistant,
@@ -2177,6 +2202,32 @@ fn response_phases_stop_thinking_when_visible_text_or_tool_arguments_arrive() {
     assert_eq!(state.response_phase(), AiResponsePhase::Waiting);
 }
 
+#[test]
+fn nameless_tool_deltas_keep_the_current_tool_name_but_never_reuse_a_prior_step() {
+    use crate::features::ai::presentation::AiAgentStepKind;
+    let cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let launch = state.begin_chat_request("inspect".into(), AiMode::Agent, None);
+    assert!(state.apply_agent_tool_delta(launch.job_id, Some("Search project files"), 0));
+    assert!(state.apply_agent_tool_delta(launch.job_id, None, 32));
+    assert_eq!(state.agent_steps()[0].title, "Tool Search project files");
+    assert!(state.apply_agent_tool_delta(launch.job_id, Some("  "), 8));
+    assert_eq!(state.agent_steps()[0].title, "Tool Search project files");
+
+    state.upsert_agent_step(
+        0,
+        AiAgentStepStatus::Planning,
+        AiAgentStepKind::Planning,
+        "Planning",
+        "Choosing another tool",
+    );
+    assert!(state.apply_agent_tool_delta(launch.job_id, None, 8));
+    assert_eq!(state.agent_steps()[0].title, "Tool tool");
+    assert!(state.apply_agent_tool_delta(launch.job_id, Some("mcp__custom__inspect"), 4));
+    assert_eq!(state.agent_steps()[0].title, "Tool mcp__custom__inspect");
+}
+
 fn presentation_command(id: &str) -> nyaterm_core::AiCommandCard {
     nyaterm_core::AiCommandCard {
         id: id.into(),
@@ -2472,6 +2523,66 @@ fn payload_categories_do_not_depend_on_english_titles() {
 }
 
 #[test]
+fn planning_status_hints_do_not_become_reasoning_when_a_tool_starts() {
+    use crate::features::ai::presentation::AiAgentStepKind;
+    let cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let hint = "正在选择下一项工具";
+    state.upsert_agent_step(
+        0,
+        AiAgentStepStatus::Planning,
+        AiAgentStepKind::Planning,
+        "Planning",
+        hint,
+    );
+    assert!(state.agent_steps()[0].thought.is_none());
+
+    // An already-created step may still contain the former derived status hint.
+    state.agent.steps[0].thought = Some(hint.into());
+    state.upsert_agent_step(
+        0,
+        AiAgentStepStatus::Tool,
+        AiAgentStepKind::ToolProgress,
+        "Tool update_plan",
+        "Updating tasks",
+    );
+    assert!(state.agent_steps()[0].thought.is_none());
+}
+
+#[test]
+fn tool_transitions_preserve_reasoning_supplied_separately_from_planning_status() {
+    use crate::features::ai::presentation::AiAgentStepKind;
+    let cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    state.upsert_agent_step(
+        0,
+        AiAgentStepStatus::Planning,
+        AiAgentStepKind::Planning,
+        "Planning",
+        "Choosing the next tool",
+    );
+    let reasoning = "Check filesystem capacity before inspecting directories";
+    state.agent.steps[0].thought = Some(reasoning.into());
+    state.upsert_agent_step(
+        0,
+        AiAgentStepStatus::Running,
+        AiAgentStepKind::Command,
+        "Running",
+        "df -h",
+    );
+    state.upsert_agent_step(
+        0,
+        AiAgentStepStatus::Completed,
+        AiAgentStepKind::Observation,
+        "Observed",
+        "Filesystem capacity available",
+    );
+    assert_eq!(state.agent_steps()[0].thought.as_deref(), Some(reasoning));
+}
+
+#[test]
 fn message_disclosure_choices_follow_their_conversation_scope() {
     let cx = TestAppContext::single();
     let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
@@ -2482,25 +2593,31 @@ fn message_disclosure_choices_follow_their_conversation_scope() {
     state.toggle_command_script("agent-a".into());
     state.toggle_agent_history();
     state.toggle_execution_group("user-a".into());
+    state.toggle_execution_plan("user-a".into());
     state.switch_scope("terminal:b");
     assert!(state.expanded_message_thoughts().is_empty());
     assert!(state.expanded_command_details().is_empty());
     assert!(state.expanded_command_scripts().is_empty());
     assert!(!state.agent_history_expanded());
     assert!(state.expanded_execution_groups().is_empty());
+    assert!(state.expanded_execution_plans().is_empty());
     state.toggle_message_thought("assistant-b".into());
+    state.toggle_execution_plan("user-b".into());
     state.switch_scope("terminal:a");
     assert!(state.expanded_message_thoughts().contains("assistant-a"));
     assert!(!state.expanded_message_thoughts().contains("assistant-b"));
     assert!(state.expanded_command_scripts().contains("agent-a"));
     assert!(state.agent_history_expanded());
     assert!(state.expanded_execution_groups().contains("user-a"));
+    assert!(state.expanded_execution_plans().contains("user-a"));
+    assert!(!state.expanded_execution_plans().contains("user-b"));
     state.start_new_chat();
     assert!(state.expanded_message_thoughts().is_empty());
     assert!(state.expanded_command_details().is_empty());
     assert!(state.expanded_command_scripts().is_empty());
     assert!(!state.agent_history_expanded());
     assert!(state.expanded_execution_groups().is_empty());
+    assert!(state.expanded_execution_plans().is_empty());
 }
 
 #[test]
@@ -2568,6 +2685,7 @@ fn native_run_freezes_only_its_session_history_before_the_current_task() {
     let session = state.chat.session_id.clone();
     let message = |owner: &str, role, content: &str| {
         Arc::new(AiMessage {
+            attachments: Vec::new(),
             id: uuid::Uuid::new_v4().to_string(),
             session_id: owner.into(),
             role,
@@ -2648,15 +2766,17 @@ fn provider_edits_keep_running_snapshot_and_deletion_cancels_inactive_run() {
         .base_url = Some("http://localhost:12345/v1".into());
     state.add_settings_manual_model(&id, "test-model");
     let mut request: nyaterm_core::ai::AiChatRequest = serde_json::from_value(
-        serde_json::json!({"mode":"ask","action":"explain_output","userInput":"test"}),
+        serde_json::json!({"mode":"agent","action":"explain_output","userInput":"test"}),
     )
     .unwrap();
     request.model_id = state.settings.config.default_model_id.clone();
-    state.begin_chat_request("test".into(), AiMode::Ask, None);
+    state.settings.config.agent_custom_instructions = "original-instructions".into();
+    state.begin_chat_request("test".into(), AiMode::Agent, None);
     let initial = state.provider_session(&request).unwrap();
     let mut config = state.settings_config_cloned();
     config.agent_command_execution_mode = nyaterm_core::AgentCommandExecutionMode::Auto;
     config.agent_step_timeout_ms = Some(4321);
+    config.agent_custom_instructions = "edited-instructions".into();
     config
         .provider_credentials
         .iter_mut()
@@ -2674,8 +2794,12 @@ fn provider_edits_keep_running_snapshot_and_deletion_cancels_inactive_run() {
         state.run_settings().agent_step_timeout_ms,
         initial.settings.agent_step_timeout_ms
     );
+    assert_eq!(
+        state.run_settings().agent_custom_instructions,
+        "original-instructions"
+    );
     assert!(state.chat.pending);
-    state.begin_chat_request("new".into(), AiMode::Ask, None);
+    state.begin_chat_request("new".into(), AiMode::Agent, None);
     let next = state.provider_session(&request).unwrap();
     assert!(!Arc::ptr_eq(&initial, &next));
     assert_eq!(
@@ -2683,6 +2807,10 @@ fn provider_edits_keep_running_snapshot_and_deletion_cancels_inactive_run() {
         nyaterm_core::AgentCommandExecutionMode::Auto
     );
     assert_eq!(state.run_settings().agent_step_timeout_ms, Some(4321));
+    assert_eq!(
+        state.run_settings().agent_custom_instructions,
+        "edited-instructions"
+    );
     assert!(
         next.settings
             .provider_credentials
@@ -2765,6 +2893,34 @@ fn cancelling_agent_configuration_restores_drafts_without_stopping_tasks() {
 }
 
 #[test]
+fn pending_attention_includes_background_approvals_and_excludes_resolved_requests() {
+    use nyaterm_agent_client::acp::permissions::AgentPermissionRequest;
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    state.chat.agent_kind = AiAgentKind::Acp("fixture".into());
+    let job = state.begin_chat_request("inspect".into(), AiMode::Agent, None);
+    let (request, reply) = AgentPermissionRequest::fixture("fixture");
+    let request_id = request.view().id.clone();
+    assert!(state.add_acp_approval(job.job_id, request));
+    let session_id = state.chat_session_id().to_string();
+    state.switch_scope("terminal:other");
+    let scopes = state.pending_scope_candidates();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].scope, "unbound:");
+    assert_eq!(scopes[0].ai_session_id, session_id);
+    assert_eq!(scopes[0].approvals, 1);
+    assert_eq!(state.active_scope_key(), "terminal:other");
+    state.switch_scope("unbound:");
+    state.respond_to_acp_approval(&request_id, false);
+    assert!(!futures::executor::block_on(reply).unwrap());
+    state.switch_scope("terminal:other");
+    assert!(state.pending_scope_candidates().is_empty());
+    state.switch_scope("unbound:");
+    state.cancel_chat_and_agent();
+}
+
+#[test]
 fn acp_approvals_are_owned_by_the_current_job_profile_and_conversation() {
     use nyaterm_agent_client::acp::permissions::AgentPermissionRequest;
     let cx = TestAppContext::single();
@@ -2796,4 +2952,227 @@ fn acp_approvals_are_owned_by_the_current_job_profile_and_conversation() {
     state.respond_to_acp_approval(&id, true);
     assert!(!futures::executor::block_on(reply).unwrap());
     assert!(state.acp_approval_views().is_empty());
+}
+
+#[test]
+fn attachments_follow_their_session_and_removed_or_stale_results_are_ignored() {
+    use nyaterm_core::ai::attachments::prepared;
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let session = state.chat_session_id().to_owned();
+    state
+        .add_attachment_draft("a".into(), "log.txt".into())
+        .unwrap();
+    assert!(!state.attachments_ready());
+    assert!(state.prepare_attachment_submission("question").is_err());
+    state.switch_scope("terminal:other");
+    assert!(state.finish_attachment(
+        &session,
+        "a",
+        Ok((
+            prepared("a".into(), "log.txt".into(), "text/plain", b"log".to_vec()),
+            None
+        ))
+    ));
+    assert!(state.attachment_drafts().is_empty());
+    state.switch_scope("unbound:");
+    assert!(state.attachments_ready());
+    state.remove_attachment("a");
+    assert!(!state.finish_attachment(&session, "a", Err("late".into())));
+    state
+        .add_attachment_draft("b".into(), "next.txt".into())
+        .unwrap();
+    state.start_new_chat();
+    assert!(!state.finish_attachment(&session, "b", Err("late".into())));
+    assert!(state.attachment_drafts().is_empty());
+}
+
+#[test]
+fn attachment_only_submission_and_failed_retry_keep_content_and_identity() {
+    use nyaterm_core::ai::attachments::prepared;
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let session = state.chat_session_id().to_owned();
+    state
+        .add_attachment_draft("a".into(), "log.txt".into())
+        .unwrap();
+    state.finish_attachment(
+        &session,
+        "a",
+        Ok((
+            prepared("a".into(), "log.txt".into(), "text/plain", b"log".to_vec()),
+            None,
+        )),
+    );
+    assert_eq!(state.chat_request_prompt(), Some(String::new()));
+    state.set_chat_prompt_draft("explain this".into());
+    let (first_id, bodies) = state.prepare_attachment_submission("explain this").unwrap();
+    let launch = state.begin_chat_request("explain this".into(), AiMode::Ask, None);
+    assert_eq!(state.chat_messages()[0].attachments, bodies);
+    state.finish_chat_job(
+        launch.job_id,
+        launch.session_id,
+        Err("unsupported image".into()),
+    );
+    assert_eq!(state.chat_prompt_draft(), "explain this");
+    let (retry_id, retry_bodies) = state.prepare_attachment_submission("explain this").unwrap();
+    assert_eq!(first_id, retry_id);
+    assert_eq!(bodies, retry_bodies);
+    let launch = state.begin_chat_request("explain this".into(), AiMode::Ask, None);
+    assert_eq!(
+        state
+            .chat_messages()
+            .iter()
+            .filter(|m| m.role == AiMessageRole::User)
+            .count(),
+        1
+    );
+    state.set_chat_prompt_draft("newer draft".into());
+    state.finish_chat_job(launch.job_id, launch.session_id, Err("network".into()));
+    assert_eq!(state.chat_prompt_draft(), "newer draft");
+    state.remove_attachment("a");
+    let (edited_id, remaining) = state.prepare_attachment_submission("newer draft").unwrap();
+    assert_eq!(edited_id, first_id);
+    assert!(remaining.is_empty());
+}
+
+#[test]
+fn closing_an_unrecorded_conversation_releases_attachment_bodies() {
+    use nyaterm_core::ai::attachments::prepared;
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    state.settings.config.record_history = false;
+    let attachment = prepared(
+        "memory-only".into(),
+        "log.txt".into(),
+        "text/plain",
+        b"fixture".to_vec(),
+    );
+    let bytes = attachment.content.as_ref().unwrap().0.clone();
+    let session = state.chat_session_id().to_owned();
+    state
+        .add_attachment_draft(attachment.id.clone(), attachment.name.clone())
+        .unwrap();
+    state.finish_attachment(&session, &attachment.id.clone(), Ok((attachment, None)));
+    state.prepare_attachment_submission("question").unwrap();
+    let launch = state.begin_chat_request("question".into(), AiMode::Ask, None);
+    state.finish_chat_job(
+        launch.job_id,
+        launch.session_id,
+        Err("fixture failure".into()),
+    );
+    state.start_new_chat();
+    assert!(state.attachment_drafts().is_empty());
+    assert_eq!(Arc::strong_count(&bytes), 1);
+}
+
+#[test]
+fn clearing_history_releases_completed_native_run_attachment_bodies() {
+    use nyaterm_core::ai::{AiChatRequest, attachments::prepared};
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let attachment = prepared(
+        "native-body".into(),
+        "log.txt".into(),
+        "text/plain",
+        b"fixture".to_vec(),
+    );
+    let bytes = attachment.content.as_ref().unwrap().0.clone();
+    let mut request: AiChatRequest = serde_json::from_value(serde_json::json!({
+        "mode": "agent", "action": "generate_command", "userInput": "inspect"
+    }))
+    .unwrap();
+    request.attachments.push(attachment);
+    state.begin_native_run(request);
+    state.finish_native_text("Done".into()).unwrap();
+    assert!(Arc::strong_count(&bytes) > 1);
+    let session = state.chat_session_id().to_owned();
+    let job = state.begin_history_operation("clear").unwrap();
+    assert_eq!(
+        state.finish_history_clear(job, &session, Ok(())),
+        Some(true)
+    );
+    assert_eq!(Arc::strong_count(&bytes), 1);
+    assert!(state.native_run_view().is_none());
+}
+
+#[test]
+fn attachment_only_message_uses_its_file_name_as_the_conversation_title() {
+    use nyaterm_core::ai::attachments::prepared;
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let session = state.chat_session_id().to_owned();
+    state
+        .add_attachment_draft("a".into(), "诊断日志.txt".into())
+        .unwrap();
+    state.finish_attachment(
+        &session,
+        "a",
+        Ok((
+            prepared(
+                "a".into(),
+                "诊断日志.txt".into(),
+                "text/plain",
+                b"log".to_vec(),
+            ),
+            None,
+        )),
+    );
+    state.prepare_attachment_submission("").unwrap();
+    state.begin_chat_request(String::new(), AiMode::Ask, None);
+    assert_eq!(state.conversation_title().as_deref(), Some("诊断日志.txt"));
+    assert!(state.chat_messages()[0].content.is_empty());
+    assert_eq!(state.chat_messages()[0].attachments.len(), 1);
+}
+
+#[test]
+fn rule_disclosure_is_independent_per_list_and_keeps_drafts_until_settings_close() {
+    use crate::models::{AiActionEditorField, AiActionListKind};
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut state = state(&cx);
+    let terminal = AiActionListKind::Terminal;
+    let file = AiActionListKind::File;
+    assert_eq!(state.action_editor().expanded(terminal), None);
+    assert_eq!(state.action_editor().expanded(file), None);
+    state.add_settings_action(terminal, "first".into());
+    state.add_settings_action(file, "first".into());
+    state.add_settings_action(terminal, "second".into());
+    assert_eq!(state.action_editor().expanded(terminal), Some("second"));
+    assert_eq!(state.action_editor().expanded(file), Some("first"));
+    state.apply_settings_action_input(
+        terminal,
+        "second",
+        AiActionEditorField::Prompt,
+        "draft prompt".into(),
+    );
+    let expected = state.pending_settings();
+    state.toggle_settings_action_editor(terminal, "second");
+    assert_eq!(state.action_editor().expanded(terminal), None);
+    state.toggle_settings_action_editor(terminal, "missing");
+    assert_eq!(state.action_editor().expanded(terminal), None);
+    state.toggle_settings_action_editor(terminal, "second");
+    assert_eq!(state.pending_settings(), expected);
+    assert_eq!(
+        state.settings_action_value(terminal, "second", AiActionEditorField::Prompt),
+        "draft prompt"
+    );
+    state.toggle_settings_action_enabled(terminal, "second");
+    assert_eq!(state.action_editor().expanded(terminal), Some("second"));
+    state.remove_settings_action(terminal, "first");
+    assert_eq!(state.action_editor().expanded(terminal), Some("second"));
+    state.remove_settings_action(terminal, "second");
+    assert_eq!(state.action_editor().expanded(terminal), None);
+    assert_eq!(state.action_editor().expanded(file), Some("first"));
+    state.close_settings_editors();
+    assert_eq!(state.action_editor().expanded(file), None);
+    assert_eq!(
+        state.settings_action_value(file, "first", AiActionEditorField::Name),
+        "Custom AI action"
+    );
 }

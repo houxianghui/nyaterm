@@ -7,15 +7,17 @@ use nyaterm_core::ai::external_agents::ExternalAgentProfile;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let strategy = args
-        .get(1)
-        .ok_or("usage: acp_probe <codex|claude|gemini|opencode|custom_acp> <adapter>")?;
+    let strategy = args.get(1).ok_or(
+        "usage: acp_probe <codex|claude|gemini|antigravity|opencode|custom_acp> <adapter>",
+    )?;
     let mut profile = ExternalAgentProfile::new("probe".into(), strategy);
     profile.executable = args.get(2).ok_or("adapter path is required")?.clone();
     let operation = if let Some(config) = args.get(3) {
         // A fixture config is explicit. Never dump its contents or peer messages.
         profile = serde_json::from_str(&std::fs::read_to_string(config)?)?;
         AgentOperation::Prompt {
+            history: Vec::new(),
+            attachments: Vec::new(),
             text: "Call the acceptance_ping MCP tool once, then reply OK.".into(),
             model: None,
             binding: None,
@@ -58,6 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let second = run(
             &profile,
             AgentOperation::Prompt {
+                history: Vec::new(),
+                attachments: Vec::new(),
                 text: "NYATERM_ACCEPTANCE_SECOND: Call acceptance_ping again, then reply OK."
                     .into(),
                 model: None,

@@ -165,6 +165,17 @@ impl NyaTermApp {
     }
 
     pub(in crate::features) fn active_terminal_input_blocked(&self) -> bool {
+        if self.commands.automation.window.is_open_or_pending()
+            || self.commands.macros.pending_run.is_some()
+            || self
+                .commands
+                .macros
+                .running
+                .as_ref()
+                .is_some_and(|run| run.prompt.is_some())
+        {
+            return true;
+        }
         self.active_workspace_tab()
             .is_some_and(|key| !crate::models::WorkspaceTabId::from_layout_key(&key).is_session())
             || self.session.start_has_active_pending()
@@ -247,6 +258,17 @@ impl NyaTermApp {
         // Typing while scrolled in history returns to the live bottom (xterm-like).
         if self.active_terminal_visual_scroll_active() {
             self.scroll_terminal_to_bottom(cx);
+        }
+        if self
+            .commands
+            .macros
+            .recording
+            .as_ref()
+            .is_some_and(|recording| {
+                recording.session == session_id && recording.recorder.sensitive()
+            })
+        {
+            return self.send_sensitive_input_to_session(&session_id, &bytes, cx);
         }
         let peers = self.sync_peer_session_ids(&session_id);
         let byte_count = bytes.len();
@@ -1077,6 +1099,7 @@ impl NyaTermApp {
         bytes: &[u8],
     ) -> Result<(), String> {
         self.ensure_terminal_input_allowed(session_id)?;
+        self.cancel_script_for_manual_input(session_id);
         if let Some(state) = self.terminal.editing.sessions.get_mut(session_id) {
             state.suggestion_fill = None;
         }
@@ -1092,11 +1115,14 @@ impl NyaTermApp {
         bytes: &[u8],
     ) -> Result<(), String> {
         self.ensure_terminal_input_allowed(session_id)?;
+        self.cancel_script_for_manual_input(session_id);
         if let Some(state) = self.terminal.editing.sessions.get_mut(session_id) {
             state.suggestion_fill = None;
         }
         let encoded = self.encode_session_outgoing(session_id, bytes)?;
-        self.write_session_raw_input_recorded(session_id, &encoded)
+        self.write_session_raw_input_recorded(session_id, &encoded)?;
+        self.record_macro_input(session_id, bytes, None, false);
+        Ok(())
     }
 
     /// Registered scripts and shared send runs bypass cancellation by competing input.
@@ -1107,7 +1133,25 @@ impl NyaTermApp {
         run_id: u64,
         input: StagedCommandInput,
     ) -> Result<(), StagedQuickCommandWriteError> {
+        let previous = self.commands.macros.suppress_capture;
+        self.commands.macros.suppress_capture = true;
+        let result =
+            self.try_write_staged_quick_command_input_impl(session_id, bytes, run_id, input);
+        self.commands.macros.suppress_capture = previous;
+        result
+    }
+
+    fn try_write_staged_quick_command_input_impl(
+        &mut self,
+        session_id: &str,
+        bytes: &[u8],
+        run_id: u64,
+        input: StagedCommandInput,
+    ) -> Result<(), StagedQuickCommandWriteError> {
         self.ensure_terminal_input_allowed(session_id)?;
+        if self.script_owns_terminal(session_id) {
+            return Err("A script owns this terminal".into());
+        }
         if !self.commands.owns_staged_quick_command(session_id, run_id) {
             return Err("quick command cancelled by newer input".into());
         }
@@ -1172,8 +1216,70 @@ impl NyaTermApp {
         command: Option<&str>,
     ) -> Result<(), String> {
         self.ensure_terminal_input_allowed(session_id)?;
+        if self.script_owns_terminal(session_id) {
+            return Err("A script owns this terminal".into());
+        }
         self.commands.cancel_staged_quick_command(session_id);
-        self.write_terminal_input_recorded_impl(session_id, bytes, command)
+        let previous = self.commands.macros.suppress_capture;
+        self.commands.macros.suppress_capture = true;
+        let result = self.write_terminal_input_recorded_impl(session_id, bytes, command);
+        self.commands.macros.suppress_capture = previous;
+        result
+    }
+
+    pub(in crate::features) fn write_script_input(
+        &mut self,
+        run: u64,
+        handle: &nyaterm_core::automation::SessionHandle,
+        bytes: &[u8],
+        sensitive: bool,
+    ) -> Result<(), crate::features::commands::terminal_scripts::ScriptWriteError> {
+        use crate::features::commands::terminal_scripts::ScriptWriteError;
+        use nyaterm_automation_runtime::host::{AutomationError, ErrorKind};
+        self.validate_script_lease(run, handle)
+            .map_err(ScriptWriteError::Unavailable)?;
+        if !bytes.is_empty() {
+            self.mcp
+                .capabilities
+                .terminal_executions
+                .revoke_posix_shell_confirmation(&handle.id);
+        }
+        let failed = || {
+            ScriptWriteError::Unavailable(AutomationError::new(
+                ErrorKind::Host,
+                "Script terminal input failed",
+            ))
+        };
+        if sensitive {
+            let encoded = zeroize::Zeroizing::new(
+                self.encode_session_outgoing(&handle.id, bytes)
+                    .map_err(|_| failed())?,
+            );
+            match self.session.manager().write(&handle.id, &encoded) {
+                Ok(()) => {}
+                Err(error) if error.is_backpressure() => {
+                    return Err(ScriptWriteError::Backpressure);
+                }
+                Err(_) => return Err(failed()),
+            }
+            self.invalidate_terminal_shell_evidence_after_input(&handle.id, bytes);
+            self.commands.mark_completion_sensitive(&handle.id);
+            if !bytes.is_empty() {
+                self.terminal.cancel_pending_automatic_input(&handle.id);
+            }
+            if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+                self.commands.complete_completion_submission(&handle.id);
+            }
+            return Ok(());
+        }
+        let previous = self.commands.macros.suppress_capture;
+        self.commands.macros.suppress_capture = true;
+        let result = self.write_terminal_input_recorded_typed(&handle.id, bytes, None);
+        self.commands.macros.suppress_capture = previous;
+        result.map_err(|error| match error {
+            StagedQuickCommandWriteError::Backpressure => ScriptWriteError::Backpressure,
+            _ => failed(),
+        })
     }
 
     pub(in crate::features) fn record_automated_terminal_command(
@@ -1193,6 +1299,20 @@ impl NyaTermApp {
                 command: include.then(|| command.to_string()),
             },
         );
+    }
+
+    fn invalidate_terminal_shell_evidence_after_input(&mut self, session_id: &str, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.mcp
+            .capabilities
+            .terminal_executions
+            .invalidate_posix_marker_prompt(session_id);
+        if let Some(view) = self.terminal.view.views.get_mut(session_id) {
+            // The last prompt cannot authorize another write while input is in flight.
+            view.invalidate_shell_evidence();
+        }
     }
 
     fn write_terminal_input_recorded_impl(
@@ -1215,8 +1335,9 @@ impl NyaTermApp {
         if self.security.screen_locked() {
             return Err("screen locked".to_string().into());
         }
+        let sensitive = self.recording_input_is_sensitive(session_id);
         // Charset-encode paste/typed text; pure ASCII CSI/mouse reports pass through.
-        if self.recording_input_is_sensitive(session_id) {
+        if sensitive {
             self.commands.mark_completion_sensitive(session_id);
         }
         if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
@@ -1235,6 +1356,17 @@ impl NyaTermApp {
                 .mark_completion_confirmed(session_id, confirmed);
         }
         let disposition = terminal_wire_write_disposition(TerminalWireWriteKind::LogicalInput);
+        // Only the confirmed shell edit model excludes prompts and stale screen text.
+        let macro_line = (matches!(bytes, b"\r" | b"\n" | b"\r\n") && !sensitive)
+            .then(|| {
+                self.terminal
+                    .editing
+                    .sessions
+                    .get(session_id)
+                    .filter(|state| state.confirmed_input_at_end() && state.allows_editing())
+                    .map(|state| state.model.input.value.clone())
+            })
+            .flatten();
         let terminal_line = (bytes == b"\r" || bytes == b"\n")
             .then(|| self.read_terminal_input_line_for_session(session_id))
             .flatten();
@@ -1251,9 +1383,11 @@ impl NyaTermApp {
             self.record_terminal_session_write_failure(session_id, "input", &error);
             return Err(error.into());
         }
+        self.invalidate_terminal_shell_evidence_after_input(session_id, bytes);
         if !bytes.is_empty() {
-            self.terminal.cancel_serial_reconnect_enter(session_id);
+            self.terminal.cancel_pending_automatic_input(session_id);
         }
+        self.record_macro_input(session_id, bytes, macro_line.as_deref(), sensitive);
         if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
             self.commands.complete_completion_submission(session_id);
         }
@@ -1272,7 +1406,7 @@ impl NyaTermApp {
                     .writer()
                     .capture_policy(session_id)
                     .include_input
-                    && !self.recording_input_is_sensitive(session_id)
+                    && !sensitive
                 {
                     self.recording.write_raw_input(session_id, encoded);
                 }
@@ -1287,7 +1421,7 @@ impl NyaTermApp {
                 .writer()
                 .capture_policy(session_id)
                 .include_input
-            && !self.recording_input_is_sensitive(session_id)
+            && !sensitive
         {
             let policy = self.recording.writer().capture_policy(session_id);
             if policy.mode == nyaterm_recording::recording::RecordingMode::Raw {
@@ -1312,6 +1446,7 @@ impl NyaTermApp {
         bytes: &[u8],
     ) -> Result<(), String> {
         self.ensure_terminal_input_allowed(session_id)?;
+        self.cancel_script_for_manual_input(session_id);
         self.commands.cancel_staged_quick_command(session_id);
         self.write_session_raw_input_recorded_guarded(session_id, bytes)
     }
@@ -1360,8 +1495,9 @@ impl NyaTermApp {
             self.record_terminal_session_write_failure(session_id, "raw input", &error);
             return Err(error.into());
         }
+        self.invalidate_terminal_shell_evidence_after_input(session_id, bytes);
         if !bytes.is_empty() {
-            self.terminal.cancel_serial_reconnect_enter(session_id);
+            self.terminal.cancel_pending_automatic_input(session_id);
         }
         if disposition.record_raw_input
             && self
@@ -1379,12 +1515,50 @@ impl NyaTermApp {
 
     /// Write secret user input without recording, history, suggestion tracking,
     /// or sync-input fanout. The payload still follows the session charset.
+    pub(in crate::features) fn write_macro_sensitive_input(
+        &mut self,
+        session_id: &str,
+        bytes: &[u8],
+        run_id: u64,
+    ) -> Result<(), StagedQuickCommandWriteError> {
+        self.ensure_terminal_input_allowed(session_id)?;
+        if self.script_owns_terminal(session_id) {
+            return Err("A script owns this terminal".into());
+        }
+        if self.security.screen_locked()
+            || !self.commands.staged.owns(session_id, run_id)
+            || self
+                .mcp
+                .capabilities
+                .terminal_executions
+                .capturing(session_id)
+        {
+            return Err("macro input unavailable".into());
+        }
+        let encoded = zeroize::Zeroizing::new(self.encode_session_outgoing(session_id, bytes)?);
+        match self.session.manager().write(session_id, &encoded) {
+            Ok(()) => {
+                self.invalidate_terminal_shell_evidence_after_input(session_id, bytes);
+                self.commands.mark_completion_sensitive(session_id);
+                if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+                    self.commands.complete_completion_submission(session_id);
+                }
+                Ok(())
+            }
+            Err(error) if error.is_backpressure() => {
+                Err(StagedQuickCommandWriteError::Backpressure)
+            }
+            Err(_) => Err("macro input failed".into()),
+        }
+    }
+
     pub(in crate::features) fn write_session_sensitive_input(
         &mut self,
         session_id: &str,
         bytes: &[u8],
     ) -> Result<(), String> {
         self.ensure_terminal_input_allowed(session_id)?;
+        self.cancel_script_for_manual_input(session_id);
         self.commands.cancel_staged_quick_command(session_id);
         if self
             .mcp
@@ -1415,12 +1589,14 @@ impl NyaTermApp {
             .manager()
             .write(session_id, &encoded)
             .map_err(|error| self.terminal_session_write_error_text(session_id, error))?;
+        self.invalidate_terminal_shell_evidence_after_input(session_id, bytes);
         if !bytes.is_empty() {
-            self.terminal.cancel_serial_reconnect_enter(session_id);
+            self.terminal.cancel_pending_automatic_input(session_id);
         }
         if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
             self.commands.complete_completion_submission(session_id);
         }
+        self.record_macro_input(session_id, bytes, None, true);
         Ok(())
     }
 
@@ -1435,12 +1611,22 @@ impl NyaTermApp {
         let Some(session_id) = self.session.active_id_owned() else {
             return false;
         };
-        if self.session.is_disconnected(&session_id) {
+        self.send_sensitive_input_to_session(&session_id, &bytes, cx)
+    }
+
+    /// Explicit target adapter for secret fills whose authorization survives asynchronous work.
+    pub(in crate::features) fn send_sensitive_input_to_session(
+        &mut self,
+        session_id: &str,
+        bytes: &[u8],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if bytes.is_empty() || self.session.is_disconnected(session_id) {
             return false;
         }
         let is_terminal = self
             .session
-            .session_info(&session_id)
+            .session_info(session_id)
             .is_some_and(|session| {
                 !matches!(
                     session.kind,
@@ -1453,7 +1639,7 @@ impl NyaTermApp {
             return false;
         }
         self.terminal.view.frame_pipeline.arm_output_event_wake();
-        match self.write_session_sensitive_input(&session_id, &bytes) {
+        match self.write_session_sensitive_input(session_id, bytes) {
             Ok(()) => {
                 self.arm_terminal_input_wake(cx);
                 true
@@ -1497,6 +1683,7 @@ impl NyaTermApp {
         literal: bool,
     ) -> Result<(), String> {
         self.ensure_terminal_input_allowed(session_id)?;
+        self.cancel_script_for_manual_input(session_id);
         if let Some(state) = self.terminal.editing.sessions.get_mut(session_id) {
             state.suggestion_fill = None;
         }
@@ -1529,9 +1716,11 @@ impl NyaTermApp {
             self.record_terminal_session_write_failure(session_id, "framed input", &error);
             return Err(error);
         }
+        self.invalidate_terminal_shell_evidence_after_input(session_id, wire_bytes);
         if !wire_bytes.is_empty() {
-            self.terminal.cancel_serial_reconnect_enter(session_id);
+            self.terminal.cancel_pending_automatic_input(session_id);
         }
+        self.record_macro_paste(session_id, recording_bytes);
         if disposition.record_logical_input
             && self
                 .recording
@@ -1914,6 +2103,17 @@ impl NyaTermApp {
         )
     }
 
+    pub(in crate::features::terminal) fn terminal_prefers_option_text(
+        &self,
+        keystroke: &gpui::Keystroke,
+    ) -> bool {
+        cfg!(target_os = "macos")
+            && terminal_option_text_input(
+                keystroke,
+                self.settings.summary().interaction_alt_as_meta,
+            )
+    }
+
     pub(in crate::features) fn terminal_key_release_bytes_for_event_for_session(
         &self,
         session_id: Option<&str>,
@@ -1959,9 +2159,10 @@ pub(super) fn terminal_key_bytes_for_mode_and_settings(
             return Some(bytes);
         }
     }
-    // Even when alt-as-meta is off, still emit ESC+letter for Alt+b/f/d word ops
-    // that shells commonly expect (Tauri XTerminal parity).
-    if event.keystroke.modifiers.alt
+    // Preserve legacy Alt word operations outside macOS. On macOS, disabling
+    // Meta reserves Option text (including b/f/d) for native composition.
+    if !cfg!(target_os = "macos")
+        && event.keystroke.modifiers.alt
         && !event.keystroke.modifiers.control
         && !event.keystroke.modifiers.platform
         && !event.keystroke.modifiers.function
@@ -1981,6 +2182,31 @@ pub(super) fn terminal_key_bytes_for_mode_and_settings(
         }
     }
     None
+}
+
+pub(super) fn terminal_option_text_input(keystroke: &gpui::Keystroke, alt_as_meta: bool) -> bool {
+    let modifiers = keystroke.modifiers;
+    if alt_as_meta
+        || !modifiers.alt
+        || modifiers.control
+        || modifiers.platform
+        || modifiers.function
+    {
+        return false;
+    }
+    match keystroke
+        .key_char
+        .as_deref()
+        .filter(|text| !text.is_empty())
+    {
+        Some(text) => text.chars().all(|ch| !ch.is_control()),
+        // Dead keys may have no text until AppKit starts composition. Keep
+        // navigation/editing keys in the terminal's existing encoding path.
+        None => {
+            let mut chars = keystroke.key.chars();
+            chars.next().is_some_and(|ch| !ch.is_control()) && chars.next().is_none()
+        }
+    }
 }
 
 pub(super) fn terminal_should_defer_key_text_to_input_handler_for_state(

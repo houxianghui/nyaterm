@@ -95,12 +95,13 @@ impl NyaTermApp {
             cx.stop_propagation();
             return;
         }
-        if event.prefer_character_input
+        if (event.prefer_character_input
             && event
                 .keystroke
                 .key_char
                 .as_ref()
-                .is_some_and(|text| !text.is_empty())
+                .is_some_and(|text| !text.is_empty()))
+            || self.terminal_prefers_option_text(&event.keystroke)
         {
             if self
                 .terminal
@@ -110,9 +111,9 @@ impl NyaTermApp {
                 cx.stop_propagation();
                 return;
             }
-            // Windows must translate this key into text (including AltGr/dead keys).
-            // Consuming it here prevents WM_CHAR; encoding key_char here would
-            // bypass composition. Text commits have no physical Kitty key release.
+            // Let the platform commit AltGr/Option text, including dead keys.
+            // Consuming the event prevents native text input; encoding key_char
+            // here would bypass composition. Text commits have no Kitty release.
             if let Some(id) = self.session.active_id_owned() {
                 let mut targets = self.sync_peer_session_ids(&id);
                 targets.push(id);
@@ -713,6 +714,7 @@ impl NyaTermApp {
         } else {
             t!("syncGroup.broadcastActive")
         };
+        let send_preview = self.send_command_target_preview(&session_id);
         let output_session_id = session_id.clone();
         let performance_overlay = self
             .terminal
@@ -761,7 +763,18 @@ impl NyaTermApp {
             .metadata(&session_id)
             .map(|metadata| terminal_canvas_session_kind_label(&metadata.launch_config))
             .unwrap_or("Local");
-        let (drop_title, drop_hint) = nyaterm_core::terminal_drop_overlay_copy(drop_session_kind);
+        let (drop_title, drop_hint) = if matches!(drop_session_kind, "Local" | "local" | "LocalPty")
+        {
+            (
+                t!("terminal.dropOverlayTitleLocal"),
+                t!("terminal.dropOverlayHintLocal"),
+            )
+        } else {
+            (
+                t!("terminal.dropOverlayTitleUpload"),
+                t!("terminal.dropOverlayHintZmodem"),
+            )
+        };
         let context_menu_enabled = !session_id.is_empty()
             && self
                 .settings
@@ -1148,6 +1161,9 @@ impl NyaTermApp {
                                             ))
                                         }),
                                 )
+                                .when(send_preview, |el| el.child(
+                                    div().absolute().inset_0().border_2().border_color(rgb(palette.primary)),
+                                ))
                                 .when(file_drop_hover && !session_id.is_empty(), |this| {
                                     this.child(
                                         div()
@@ -1495,6 +1511,7 @@ fn terminal_canvas_session_kind_label(config: &SessionLaunchConfig) -> &'static 
     match config {
         SessionLaunchConfig::Local(_) => "Local",
         SessionLaunchConfig::Ssh(_) => "SSH",
+        SessionLaunchConfig::Et(_) => "ET",
         SessionLaunchConfig::Mosh(_) => "Mosh",
         SessionLaunchConfig::Telnet(config) if config.raw_tcp => "Raw TCP",
         SessionLaunchConfig::Telnet(_) => "Telnet",

@@ -346,6 +346,7 @@ impl NyaTermApp {
                                     None,
                                 );
                                 registration.as_ref()?;
+                                lease.begin_backup_layout_restore(this.workspace_id);
                                 Some(lease)
                             })
                             .ok()
@@ -368,15 +369,20 @@ impl NyaTermApp {
                         });
                         tracing::info!(operation = "portable_snapshot_import", "started");
                         let task = scheduler.submit_task("portable-snapshot-import", move |_| {
-                            let _replacement = worker_replacement;
-                            _replacement.require_refresh();
+                            worker_replacement.require_refresh();
                             match store.request_mutation_fn(
                                 StoreDomain::Settings,
                                 move |database| {
-                                    database.import_encrypted_portable_snapshot_into_open_store(
-                                        &path,
-                                        master_password.expose_secret(),
-                                    )
+                                    let info = database
+                                        .import_encrypted_portable_snapshot_into_open_store(
+                                            &path,
+                                            master_password.expose_secret(),
+                                        )?;
+                                    worker_replacement.backup_layout_imported(
+                                        database.load_app_settings_summary()?,
+                                        database.load_workspace_restore_manifest()?,
+                                    );
+                                    Ok(info)
                                 },
                             ) {
                                 Ok(info) => ConfigPathPromptResult::Imported(info),
@@ -579,7 +585,7 @@ impl NyaTermApp {
                     Ok(snapshot) => {
                         // Capture draft cleanliness before the baseline is replaced.
                         let rebase_draft =
-                            this.shell.has_settings_draft() && !this.settings_draft_dirty();
+                            this.settings.has_settings_draft() && !this.settings_draft_dirty();
                         this.apply_store_refresh(snapshot.clone(), cx);
                         this.replace_shared_snapshot(
                             snapshot,
@@ -610,14 +616,10 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) {
         let mut shared_settings = snapshot.settings;
-        let local_settings = self.settings.summary();
-        shared_settings.ui_left_panel_width = local_settings.ui_left_panel_width;
-        shared_settings.ui_right_panel_width = local_settings.ui_right_panel_width;
-        shared_settings.ui_quick_cmd_height = local_settings.ui_quick_cmd_height;
-        shared_settings.ui_active_left_panel = local_settings.ui_active_left_panel.clone();
-        shared_settings.ui_active_right_panel = local_settings.ui_active_right_panel.clone();
-        shared_settings.ui_left_panel_collapsed = local_settings.ui_left_panel_collapsed;
-        shared_settings.ui_right_panel_collapsed = local_settings.ui_right_panel_collapsed;
+        super::settings_runtime::draft::copy_workspace_state(
+            &mut shared_settings,
+            self.settings.summary(),
+        );
         self.update_custom_icons(snapshot.custom_icons, cx);
         self.connection_state
             .replace_loaded(snapshot.connections, snapshot.connection_groups);
@@ -666,6 +668,11 @@ impl NyaTermApp {
         // are loaded on demand. A backup import or cloud pull may have replaced
         // the entire catalog, so refresh its lightweight tree explicitly.
         self.refresh_notes(cx);
+        // The snapshot also replaced the shared proxy catalog and every
+        // connection's network settings. An embedded page's relay is bound to
+        // the route it was started with, so re-resolve open tabs against the
+        // new catalog instead of leaving them on a stale (or now-deleted) one.
+        self.refresh_browser_proxy_tabs(cx);
         self.request_settings_panel_refresh(cx);
     }
 
@@ -677,15 +684,15 @@ impl NyaTermApp {
     ) {
         use crate::app_shell::SharedStateDomain;
 
-        if let Some(mut draft) = self.shell.settings_draft_snapshot().cloned() {
+        if let Some(mut draft) = self.settings.settings_draft_snapshot().cloned() {
             self.cloud_sync.rebase_credential_rotation(
                 &mut draft.cloud_sync_settings,
                 &snapshot.cloud_sync_settings,
             );
-            self.shell.set_settings_draft_snapshot(draft);
+            self.settings.set_settings_draft_snapshot(draft);
         }
         let has_clean_settings_draft =
-            self.shell.has_settings_draft() && !self.settings_draft_dirty();
+            self.settings.has_settings_draft() && !self.settings_draft_dirty();
         let settings_blocked = self.settings_draft_dirty()
             && matches!(
                 event.domain,
@@ -814,6 +821,20 @@ impl NyaTermApp {
             )
         {
             self.rebase_open_settings_draft(cx);
+        }
+        // Connections, the shared proxy catalog and the vault are replaced
+        // above without going through `apply_loaded_sessions`. Another window,
+        // a backup import or a cloud pull can therefore change an open page's
+        // route here, so re-resolve browser tabs against the new catalogs.
+        // An unchanged fingerprint makes this a no-op.
+        if matches!(
+            event.domain,
+            SharedStateDomain::Connections
+                | SharedStateDomain::Security
+                | SharedStateDomain::Tunnels
+                | SharedStateDomain::All
+        ) {
+            self.refresh_browser_proxy_tabs(cx);
         }
         self.flush_connection_panel_snapshot(cx);
         self.request_settings_panel_refresh(cx);

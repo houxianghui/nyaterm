@@ -33,6 +33,38 @@ pub(super) fn run_connection_test(
     context.attempt = attempt.clone();
     attempt.check()?;
     match &connection.config {
+        ConnectionType::Et { et, .. } => {
+            let mut draft = connection.clone();
+            draft.id = nyaterm_core::uuid();
+            let mut ssh = context.build_config(&draft)?;
+            ssh.bind_attempt(attempt.clone());
+            ssh.post_login = None;
+            ssh.terminal_shell_integration = false;
+            ssh.runtime_mode = nyaterm_core::models::ssh_runtime::SshRuntimeMode::Standard;
+            let handle = nyaterm_transport::open_ssh_multiplex_handle(ssh.clone())
+                .map_err(|error| classify_ssh_failure(&format!("{error:#}")))?;
+            let manager = nyaterm_transport::SessionManager::new();
+            let result = manager.create_et_session(
+                nyaterm_transport::et::EtSessionConfig {
+                    ssh,
+                    settings: et.clone(),
+                },
+                handle.clone(),
+            );
+            if let Ok(info) = &result {
+                let _ = manager.close(&info.id);
+            }
+            let _ = handle.disconnect();
+            attempt.check()?;
+            result.map_err(|error| ConnectionTestError::from(error.to_string()))?;
+            Ok(ConnectionTestSuccess::EtConnected)
+        }
+        // A browser connection has no transport to authenticate against: the
+        // address is validated by the editor and opened by the desktop, so a
+        // "connection test" has nothing to measure.
+        ConnectionType::Browser { .. } => Err("browser connections have no connection test"
+            .to_string()
+            .into()),
         ConnectionType::Ssh { host, port, .. } | ConnectionType::Mosh { host, port, .. } => {
             // The builder normally refreshes a saved connection by id. A test
             // must use the draft, including unsaved edits, so give it an id
@@ -281,6 +313,23 @@ pub(super) fn run_connection_test(
             attempt.check()?;
             Ok(ConnectionTestSuccess::SerialOpened)
         }
+        ConnectionType::Adb {
+            device: nyaterm_core::models::android::AndroidDeviceSelector::Mtp { id },
+            ..
+        } => {
+            let launch = native_launch.ok_or_else(|| {
+                ConnectionTestError::from(t!("android.mtpUnavailable").to_string())
+            })?;
+            let cancel = attempt.clone();
+            nyaterm_android::mtp::Client::test(
+                launch,
+                id,
+                std::sync::Arc::new(move || cancel.is_cancelled()),
+            )
+            .map_err(|_| ConnectionTestError::from(t!("android.mtpUnavailable").to_string()))?;
+            attempt.check()?;
+            Ok(ConnectionTestSuccess::MtpConnected)
+        }
         ConnectionType::Adb { device, .. } => {
             use nyaterm_android::adb::client::AdbClient;
             use nyaterm_android::adb::shell;
@@ -338,6 +387,7 @@ pub(super) fn needed_native_component(
         {
             Some(NativeComponentId::Rdp)
         }
+        ConnectionType::Adb { device, .. } if device.is_mtp() => Some(NativeComponentId::Mtp),
         ConnectionType::Spice { .. } => Some(NativeComponentId::Spice),
         ConnectionType::Vnc { .. } => Some(NativeComponentId::Vnc),
         _ => None,
@@ -357,6 +407,6 @@ pub(super) fn helper_available_beside_exe(
         }
         NativeComponentId::Vnc => nyaterm_remote_desktop::resolve_vnc_helper_path().is_ok(),
         NativeComponentId::Android => false,
-        NativeComponentId::X11 => false,
+        NativeComponentId::X11 | NativeComponentId::Mtp | NativeComponentId::Browser => false,
     }
 }

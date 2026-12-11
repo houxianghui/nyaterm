@@ -7,26 +7,27 @@ use remote_files::RemoteFilesSession;
 use std::collections::HashMap;
 
 mod auth_runtime;
+mod directory_inheritance;
 mod duplicate_prompts;
-mod mosh_auxiliary;
 pub(in crate::features) mod notice_runtime;
 pub(in crate::features) mod notices;
 mod prompt_runtime;
 mod recording_runtime;
 pub(in crate::features) mod remote_files;
+mod resilient_auxiliary;
 pub(in crate::features) mod runtime_auth;
 mod session_dialog_runtime;
 mod session_lifecycle;
 mod session_order;
 mod session_runtime;
 pub(in crate::features) use session_runtime::{
-    SessionStartFocusTarget, SshSessionConfigBuildContext,
+    SessionStartFocusTarget, SshSessionConfigBuildContext, load_proxy_jump_config_with_context,
 };
 pub(in crate::features) mod serial_connect_prompt;
 mod session_state;
 mod start_tab_actions;
 mod startup_restore_runtime;
-mod state;
+pub(in crate::features) mod state;
 mod temporary_ssh_link;
 mod trzsz_runtime;
 mod xymodem_runtime;
@@ -41,7 +42,7 @@ struct SessionProtocolRuntimeState {
     trzsz: HashMap<String, trzsz_runtime::TrzszSessionState>,
     remote_files: HashMap<String, RemoteFilesSession>,
     ssh_connections: HashMap<String, SshConnectionLease>,
-    mosh_auxiliary: HashMap<String, mosh_auxiliary::AuxiliaryJob>,
+    resilient_auxiliary: HashMap<String, resilient_auxiliary::AuxiliaryJob>,
 }
 
 impl SessionProtocolRuntimeState {
@@ -55,7 +56,7 @@ impl SessionProtocolRuntimeState {
         for state in self.trzsz.values_mut() {
             state.stop_workers();
         }
-        self.mosh_auxiliary.clear();
+        self.resilient_auxiliary.clear();
         self.remote_files.clear();
         self.ssh_connections.clear();
     }

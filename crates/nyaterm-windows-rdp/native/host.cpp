@@ -11,7 +11,7 @@
 #include "mstscax.tlh"
 
 namespace {
-constexpr uint32_t kAbiVersion = 4;
+constexpr uint32_t kAbiVersion = 5;
 constexpr size_t kEventLimit = 256;
 constexpr HRESULT kBusy = HRESULT_FROM_WIN32(ERROR_BUSY);
 class RdpModule : public CAtlModuleT<RdpModule> {};
@@ -245,6 +245,8 @@ HRESULT configure(NyaRdpHost& host, const NyaRdpConfig& config, uint32_t* stage)
     if (FAILED(hr = host.advanced->put_EnableAutoReconnect(config.reconnect ? VARIANT_TRUE : VARIANT_FALSE))) return hr;
     *stage = 123; // MaxReconnectAttempts
     if (FAILED(hr = host.advanced->put_MaxReconnectAttempts(static_cast<LONG>(config.max_attempts)))) return hr;
+    *stage = 126; // keepAliveInterval
+    if (FAILED(hr = host.advanced->put_keepAliveInterval(static_cast<LONG>(config.keepalive_ms)))) return hr;
     *stage = 124; // PerformanceFlags
     if (FAILED(hr = host.advanced->put_PerformanceFlags(static_cast<LONG>(config.performance)))) return hr;
     *stage = 125; // SmartSizing
@@ -320,7 +322,8 @@ extern "C" int32_t nya_rdp_create(const NyaRdpConfig* config, NyaRdpHost** out, 
         config->clipboard > 1 || config->audio_mode > 2 ||
         config->redirect_drives > 1 || config->redirect_printers > 1 || config->redirect_ports > 1 ||
         config->redirect_smartcards > 1 || config->redirect_microphone > 1 ||
-        config->redirect_webauthn > 1 || config->certificate_policy > 2 || config->unattended > 1) return E_INVALIDARG;
+        config->redirect_webauthn > 1 || config->certificate_policy > 2 || config->unattended > 1 ||
+        config->keepalive_ms > 600000) return E_INVALIDARG;
     const HWND parent = reinterpret_cast<HWND>(config->parent);
     if (!IsWindow(parent) || GetWindowThreadProcessId(parent, nullptr) != GetCurrentThreadId()) return RPC_E_WRONG_THREAD;
     NyaRdpHost* host = new (std::nothrow) NyaRdpHost();
@@ -448,7 +451,28 @@ extern "C" int32_t nya_rdp_resize(NyaRdpHost* host, uint32_t width, uint32_t hei
     const HRESULT hr = admit(host); if (FAILED(hr)) return hr;
     if (host->closing) return E_UNEXPECTED;
     if (width < 200 || width > 8192 || height < 200 || height > 8192 || scale < 100 || scale > 500) return E_INVALIDARG;
+    // Physical dimensions in millimetres at the panel's effective DPI, as
+    // mstsc reports them; some display-control channels reject zero physical
+    // dimensions, so try the real values first and keep the zero fallback.
+    const uint32_t dpi = scale * 96 / 100;
+    const uint32_t physical_width = width * 254 / dpi / 10;
+    const uint32_t physical_height = height * 254 / dpi / 10;
+    const HRESULT updated = host->client->UpdateSessionDisplaySettings(
+        width, height, physical_width, physical_height, 0, scale, 100);
+    if (SUCCEEDED(updated)) return updated;
     return host->client->UpdateSessionDisplaySettings(width, height, 0, 0, 0, scale, 100);
+} catch (...) { return E_FAIL; }
+
+extern "C" int32_t nya_rdp_reconnect(NyaRdpHost* host, uint32_t width, uint32_t height) noexcept try {
+    const HRESULT hr = admit(host); if (FAILED(hr)) return hr;
+    if (host->closing) return E_UNEXPECTED;
+    if (width < 200 || width > 8192 || height < 200 || height > 8192) return E_INVALIDARG;
+    ControlReconnectStatus status = controlReconnectStarted;
+    const HRESULT result = host->client->Reconnect(width, height, &status);
+    if (FAILED(result)) return result;
+    // S_OK can still mean the control blocked the reconnect. Do not tell the
+    // controller to await a new logon that will never arrive.
+    return status == controlReconnectStarted ? S_OK : E_PENDING;
 } catch (...) { return E_FAIL; }
 
 extern "C" int32_t nya_rdp_smart_sizing(NyaRdpHost* host, uint32_t enabled) noexcept try {

@@ -61,7 +61,9 @@ mod ssh_worker;
 #[cfg(test)]
 use ssh_worker::drain_deferred_ssh_open_commands;
 pub mod adb_shell;
+pub mod browser_relay;
 pub mod connection_attempt;
+pub mod et;
 #[cfg(windows)]
 pub mod local_conpty;
 pub mod mosh;
@@ -94,6 +96,7 @@ mod ssh_auth_tests;
 pub mod ssh_authentication;
 pub mod ssh_keys;
 mod ssh_mailbox;
+mod tcp_keepalive;
 mod telnet_codec;
 mod telnet_input;
 mod telnet_prompts;

@@ -38,6 +38,20 @@ def gate(job: str, values: dict[str, object]) -> bool:
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_packaged_macos_archive_runs_the_updater_validation(self) -> None:
+        package = WORKFLOW.with_name("native-package.yml").read_text(encoding="utf-8")
+        validation = re.search(
+            r"      - name: Test macOS updater against packaged archive\n(.*?)(?=      - name:)",
+            package, re.S,
+        ).group(1)
+        self.assertIn("if: runner.os == 'macOS'", validation)
+        self.assertIn('export NYATERM_TEST_MACOS_ARCHIVE=', validation)
+        self.assertIn('NyaTerm_${ARTIFACT_VERSION}_macos_${arch}.app.tar.gz', validation)
+        self.assertIn(
+            "cargo test -p nyaterm-updater --lib --locked macos_release_archive_validation -- --ignored",
+            validation,
+        )
+
     def test_packaged_portable_zip_runs_the_updater_round_trip_test(self) -> None:
         for name, package in package_jobs().items():
             with self.subTest(package=name):
@@ -132,6 +146,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with self.subTest(publish=publish, verify=verify, package=package):
                 values = {
                     "needs.preflight.result": "success",
+                    "needs.test.result": "skipped" if reuse else "success",
                     "needs.preflight.outputs.publish": str(publish).lower(),
                     "inputs.verify_release": verify,
                     "needs.package.result": package,
@@ -142,6 +157,55 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(gate(blocks["prepare_release"], values), expected)
                 self.assertEqual(gate(blocks["release"], values), publish)
                 self.assertEqual(gate(blocks["r2"], values), publish)
+
+    def test_three_platform_gate_blocks_new_candidates_but_preserves_validated_reuse(self):
+        blocks = jobs()
+        self.assertIn("uses: ./.github/workflows/rust-tests.yml", blocks["test"])
+        self.assertIn("source_sha: ${{ needs.preflight.outputs.source_sha }}", blocks["test"])
+        for job in ("package", "focal"):
+            self.assertIn("needs: [preflight, test]", blocks[job])
+        for result in ("failure", "cancelled", "skipped"):
+            values = {
+                "needs.preflight.result": "success", "needs.test.result": result,
+                "needs.preflight.outputs.publish": "true", "inputs.verify_release": False,
+                "needs.package.result": "success", "needs.focal.result": "success", "inputs.source_run_id": "",
+            }
+            self.assertFalse(gate(blocks["prepare_release"], values))
+        snapshot = WORKFLOW.with_name("main-snapshot.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/rust-tests.yml", snapshot)
+        self.assertIn("needs: [prepare, test]", snapshot)
+
+    def test_manual_rehearsal_routes_every_linux_stage_to_the_selected_runners(self):
+        blocks = jobs()
+        for name in ("preflight", "test", "package", "focal"):
+            self.assertIn("inputs.self_hosted_linux", blocks[name])
+        shared = WORKFLOW.with_name("rust-tests.yml").read_text()
+        self.assertIn("github.event_name == 'workflow_dispatch'", shared)
+        self.assertIn("ubuntu-22.04", shared)
+        self.assertIn("if: always()", shared)
+        self.assertIn("artifacts/rust-tests/", shared)
+
+    def test_focal_installs_buildkit_capable_client_for_sudo_docker(self):
+        focal = WORKFLOW.with_name("linux-focal.yml").read_text()
+        self.assertLess(focal.index("bash scripts/ci/install-docker-buildx.sh"),
+                        focal.index("sudo -n docker buildx build"))
+        self.assertIn("--builder default --load", focal)
+        self.assertNotIn("sudo -n docker build --", focal)
+        installer = (WORKFLOW.parents[2] / "scripts/ci/install-docker-buildx.sh").read_text()
+        self.assertIn("sha256sum --check --strict", installer)
+        self.assertIn("/usr/local/lib/docker/cli-plugins/docker-buildx", installer)
+
+    def test_focal_builds_and_signs_both_native_architectures(self):
+        focal = WORKFLOW.with_name("linux-focal.yml").read_text()
+        self.assertIn("target: x86_64-unknown-linux-gnu", focal)
+        self.assertIn("target: aarch64-unknown-linux-gnu", focal)
+        self.assertIn("ubuntu-24.04-arm", focal)
+        self.assertIn('"ARM64", "nyaterm-arm64"', focal)
+        self.assertIn("--target ${{ matrix.target }} --variant glibc231", focal)
+        for prefix in ("NyaTerm-linux-", "provenance-linux-"):
+            self.assertIn(prefix + "${{ matrix.arch }}-glibc231", focal)
+        for arch in ("x64", "arm64"):
+            self.assertIn('"dist-release/NyaTerm_${VERSION}_linux_' + arch + '_glibc231.deb"', jobs()["prepare_release"])
 
     def test_signing_job_has_no_publication_commands(self) -> None:
         preparation = jobs()["prepare_release"]
@@ -194,14 +258,41 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_recovery_can_verify_a_candidate_from_an_interrupted_publication(self) -> None:
         preflight = jobs()["preflight"]
-        self.assertIn('[[ "${source_status}" == \'completed\' ]]', preflight)
-        self.assertNotIn("source_conclusion", preflight)
+        self.assertIn('"${RUNNER_TEMP}/release_recovery.py" resolve', preflight)
         preparation = jobs()["prepare_release"]
         self.assertIn("name: release-candidate", preparation)
         self.assertIn("release_channel.checksums", preparation)
         self.assertIn("generate_release_metadata.expected_artifacts", preparation)
         self.assertIn("minisign", preparation)
         self.assertNotIn("scripts/release/verify_candidate.py", preparation)
+
+    def test_raw_recovery_runs_validation_signing_and_metadata_without_rebuilding(self):
+        blocks = jobs()
+        preparation = blocks["prepare_release"]
+        for name in ("Download and verify raw recovery archives", "Download reused signed candidate",
+                     "Verify reused signed candidate", "Validate release assets", "Prepare release notes",
+                     "Sign and verify legacy updater artifacts", "Generate checksums and manifests"):
+            step = re.search(r"      - name: " + re.escape(name) + r"\n(.*?)(?=      - name:)",
+                             preparation, re.S).group(1)
+            for mode in ("", "raw", "signed"):
+                expected = ((mode == "raw") if name == "Download and verify raw recovery archives" else
+                            (mode == "signed") if "reused signed candidate" in name else mode != "signed")
+                condition = re.search(r"^        if: (.+)$", step, re.M).group(1)
+                self.assertEqual(gate(f"    if: {condition}",
+                                      {"needs.preflight.outputs.recovery_mode": mode}), expected)
+        for name in ("test", "package", "focal"):
+            self.assertIn("if: inputs.source_run_id == ''", blocks[name])
+        self.assertLess(preparation.index("Verify package provenance"),
+                        preparation.index("Sign and verify legacy updater artifacts"))
+        self.assertIn("SOURCE_RUN_ID: ${{ inputs.source_run_id || github.run_id }}", preparation)
+
+    def test_recovery_helper_uses_workflow_revision_outside_frozen_source_tree(self):
+        blocks = jobs()
+        for name in ("preflight", "prepare_release"):
+            self.assertIn("WORKFLOW_SHA: ${{ github.workflow_sha }}", blocks[name])
+            self.assertIn('git show "${WORKFLOW_SHA}:scripts/release/release_recovery.py" > "${RUNNER_TEMP}/release_recovery.py"',
+                          blocks[name])
+        self.assertIn("recovery_mode: ${{ steps.source.outputs.recovery_mode }}", blocks["preflight"])
 
     def test_draft_notes_are_preserved_until_publish_gate(self) -> None:
         blocks = jobs()

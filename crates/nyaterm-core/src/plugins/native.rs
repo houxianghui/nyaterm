@@ -26,12 +26,31 @@ pub enum NativeComponentId {
     Vnc,
     Android,
     X11,
+    Mtp,
+    Browser,
 }
 
 impl NativeComponentId {
-    pub const ALL: [Self; 5] = [Self::Spice, Self::Rdp, Self::Vnc, Self::Android, Self::X11];
+    pub const ALL: [Self; 7] = [
+        Self::Spice,
+        Self::Rdp,
+        Self::Vnc,
+        Self::Android,
+        Self::X11,
+        Self::Mtp,
+        Self::Browser,
+    ];
     pub fn supported(self) -> bool {
-        self != Self::X11 || cfg!(all(windows, target_arch = "x86_64"))
+        if self == Self::X11 {
+            return cfg!(all(windows, target_arch = "x86_64"));
+        }
+        if self == Self::Browser {
+            return cfg!(all(
+                any(windows, all(target_os = "linux", target_env = "gnu")),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )) && (cfg!(windows) || RUNTIME == "glibc-2.35");
+        }
+        true
     }
     pub fn ipc_version(self) -> u32 {
         match self {
@@ -40,6 +59,8 @@ impl NativeComponentId {
             Self::Spice => nyaterm_native_protocol::spice::protocol::SPICE_PROTOCOL_VERSION.into(),
             Self::Android => nyaterm_native_protocol::android::ipc::PROTOCOL_VERSION,
             Self::X11 => nyaterm_native_protocol::x11::X11_PROTOCOL_VERSION,
+            Self::Mtp => nyaterm_native_protocol::mtp::MTP_PROTOCOL_VERSION,
+            Self::Browser => nyaterm_native_protocol::browser::PROTOCOL_VERSION,
         }
     }
     pub fn slug(self) -> &'static str {
@@ -49,6 +70,8 @@ impl NativeComponentId {
             Self::Vnc => "vnc",
             Self::Android => "android",
             Self::X11 => "x11",
+            Self::Mtp => "mtp",
+            Self::Browser => "browser",
         }
     }
     pub fn plugin_id(self) -> String {
@@ -61,6 +84,8 @@ impl NativeComponentId {
             Self::Vnc => "VNC",
             Self::Android => "Android",
             Self::X11 => "X11 Server",
+            Self::Mtp => "Android MTP",
+            Self::Browser => "Browser",
         }
     }
     pub fn helper(self, target: &str) -> String {
@@ -81,6 +106,8 @@ impl NativeComponentId {
             Self::Vnc => "NYATERM_VNC_HELPER",
             Self::Android => "NYATERM_ANDROID_HELPER",
             Self::X11 => "NYATERM_X11_HELPER",
+            Self::Mtp => "NYATERM_MTP_HELPER",
+            Self::Browser => "NYATERM_BROWSER_HELPER",
         }
     }
 }

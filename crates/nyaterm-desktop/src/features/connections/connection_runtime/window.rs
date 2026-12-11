@@ -15,7 +15,7 @@ use crate::features::{
     view_widgets::{
         ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
         child_window_options, child_window_root, focus_child_window_shell_if_idle,
-        full_window_overlay_layer, open_child_window,
+        full_window_overlay_layer,
     },
 };
 use crate::models::ConnectionEditorField;
@@ -230,7 +230,12 @@ fn open_connection_editor_window_now_from_app(app: Entity<NyaTermApp>, cx: &mut 
     let close_app = app.clone();
     let view_app = app.clone();
     let result: anyhow::Result<NyaWindowHandle> =
-        open_child_window(options, cx, move |window, cx| {
+        cx.open_window_sync(options, move |window, cx| {
+            #[cfg(target_os = "windows")]
+            crate::platform::apply_rounded_window_corners(window);
+            if let Some(parent) = parent {
+                nyaterm_ui::sizing::inherit_window_metrics(parent.into(), window, cx);
+            }
             window.on_window_should_close(cx, move |_, cx| {
                 close_app.update(cx, |app, cx| {
                     app.connection_state.close_editor();

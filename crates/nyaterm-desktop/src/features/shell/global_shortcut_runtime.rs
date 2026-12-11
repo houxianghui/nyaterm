@@ -16,6 +16,10 @@ impl NyaTermApp {
             return false;
         }
 
+        if self.try_focus_settings_search(event, window, cx) {
+            return true;
+        }
+
         if event.keystroke.key.as_str() == "escape" && self.dismiss_action_link_menu(window, cx) {
             return true;
         }
@@ -40,10 +44,6 @@ impl NyaTermApp {
             return true;
         }
 
-        if event.keystroke.key.as_str() == "escape" && self.close_last_floating_panel(cx) {
-            return true;
-        }
-
-        false
+        event.keystroke.key.as_str() == "escape" && self.close_last_floating_panel(cx)
     }
 }

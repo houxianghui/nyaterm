@@ -1,3 +1,6 @@
+use crate::features::pages::settings::global_search::item as settings_search_item;
+use crate::features::pages::settings::settings_preference_rows;
+use crate::features::pages::settings::settings_preference_toggle_row;
 use rust_i18n::t;
 
 use gpui::{Context, IntoElement, SharedString, div, prelude::*};
@@ -8,7 +11,7 @@ use crate::features::pages::settings::settings_button;
 use crate::models::HeaderStatusMode;
 
 use super::super::{
-    settings_form_row, settings_form_section, settings_segmented_control,
+    settings_preference_row, settings_preference_section, settings_segmented_control,
     settings_segmented_selected_index, settings_switch,
 };
 
@@ -58,190 +61,256 @@ impl SettingsPanel {
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(settings_form_section(
-                palette,
-                None,
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.language"),
-                        None,
-                        self.settings_select_control(
-                            "settings.general.language",
-                            crate::i18n::language_options(),
-                            language_value,
-                            false,
+            .gap_6()
+            .child(settings_search_item(
+                "settings.basicPreferences",
+                settings_preference_section(
+                    palette,
+                    Some(t!("settings.basicPreferences")),
+                    None,
+                    settings_preference_rows(palette)
+                        .child(settings_search_item(
+                            "settings.language",
+                            settings_preference_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.language"),
+                                None,
+                                self.settings_select_control(
+                                    "settings.general.language",
+                                    crate::i18n::language_options(),
+                                    language_value,
+                                    false,
+                                    cx,
+                                ),
+                            )
+                            .into_any_element(),
                             cx,
-                        ),
-                    ))
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.headerStatus"),
-                        None,
-                        self.settings_select_control(
-                            "settings.general.header-status",
-                            std::iter::once(NyaSelectOption::new(
-                                "hidden",
-                                t!("headerStatus.hidden"),
-                            ))
-                            .chain(HeaderStatusMode::ALL.into_iter().map(|mode| {
-                                NyaSelectOption::new(mode.persistence_id(), t!(mode.i18n_key()))
-                            }))
-                            .collect(),
-                            header_status_value,
-                            false,
+                        ))
+                        .child(settings_search_item(
+                            "settings.headerStatus",
+                            settings_preference_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.headerStatus"),
+                                None,
+                                self.settings_select_control(
+                                    "settings.general.header-status",
+                                    std::iter::once(NyaSelectOption::new(
+                                        "hidden",
+                                        t!("headerStatus.hidden"),
+                                    ))
+                                    .chain(HeaderStatusMode::ALL.into_iter().map(|mode| {
+                                        NyaSelectOption::new(
+                                            mode.persistence_id(),
+                                            t!(mode.i18n_key()),
+                                        )
+                                    }))
+                                    .collect(),
+                                    header_status_value,
+                                    false,
+                                    cx,
+                                ),
+                            )
+                            .into_any_element(),
                             cx,
-                        ),
-                    )),
+                        )),
+                )
+                .into_any_element(),
+                cx,
             ))
-            .child(settings_form_section(
-                palette,
-                None,
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.minimizeToTray"),
-                        Some(SharedString::from(t!("settings.minimizeToTrayDesc"))),
-                        settings_switch(
-                            palette,
-                            "general-minimize-to-tray",
-                            self.settings.summary().minimize_to_tray,
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_minimize_to_tray(cx);
-                            }),
-                        ),
-                    ))
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.confirmOnClose"),
-                        Some(SharedString::from(t!("settings.confirmOnCloseDesc"))),
-                        settings_switch(
-                            palette,
-                            "general-confirm-close",
-                            self.settings.summary().confirm_on_close,
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_confirm_on_close(cx);
-                            }),
-                        ),
-                    ))
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.openNewConnectionAfterSave"),
-                        None,
-                        settings_switch(
-                            palette,
-                            "general-open-new-connection-after-save",
-                            self.settings.summary().open_new_connection_after_save,
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_open_new_connection_after_save(cx);
-                            }),
-                        ),
-                    )),
+            .child(settings_search_item(
+                "settings.windowConnectionBehavior",
+                settings_preference_section(
+                    palette,
+                    Some(t!("settings.windowConnectionBehavior")),
+                    None,
+                    settings_preference_rows(palette)
+                        .child(settings_search_item(
+                            "settings.minimizeToTray",
+                            settings_preference_toggle_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.minimizeToTray"),
+                                Some(SharedString::from(t!("settings.minimizeToTrayDesc"))),
+                                settings_switch(
+                                    palette,
+                                    "general-minimize-to-tray",
+                                    self.settings.summary().minimize_to_tray,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.toggle_minimize_to_tray(cx);
+                                    }),
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        ))
+                        .child(settings_search_item(
+                            "settings.confirmOnClose",
+                            settings_preference_toggle_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.confirmOnClose"),
+                                Some(SharedString::from(t!("settings.confirmOnCloseDesc"))),
+                                settings_switch(
+                                    palette,
+                                    "general-confirm-close",
+                                    self.settings.summary().confirm_on_close,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.toggle_confirm_on_close(cx);
+                                    }),
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        ))
+                        .child(settings_search_item(
+                            "settings.openNewConnectionAfterSave",
+                            settings_preference_toggle_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.openNewConnectionAfterSave"),
+                                None,
+                                settings_switch(
+                                    palette,
+                                    "general-open-new-connection-after-save",
+                                    self.settings.summary().open_new_connection_after_save,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.toggle_open_new_connection_after_save(cx);
+                                    }),
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        )),
+                )
+                .into_any_element(),
+                cx,
             ))
-            .child(self.connection_types_settings_section(cx))
+            .child(settings_search_item(
+                "settings.connectionTypes",
+                self.connection_types_settings_section(cx)
+                    .into_any_element(),
+                cx,
+            ))
             .child(self.startup_settings_section(cx))
             .child(self.data_directory_section(cx))
-            .child(settings_form_section(
-                palette,
-                Some(t!("settings.diagnostics")),
-                None,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.logLevel"),
-                        Some(SharedString::from(t!("settings.logLevelDesc"))),
-                        settings_segmented_control(
-                            "settings.general.diagnostics-level",
-                            [
-                                t!("settings.logLevelWarn"),
-                                t!("settings.logLevelInfo"),
-                                t!("settings.logLevelDebug"),
-                            ],
-                            settings_segmented_selected_index(
-                                &DIAGNOSTICS_LEVELS,
-                                &diagnostics_level.as_str(),
-                            ),
-                            false,
-                            cx.listener(|this, index, _, cx| {
-                                let level =
-                                    DIAGNOSTICS_LEVELS.get(*index).copied().unwrap_or("info");
-                                this.with_app(cx, |app, cx| {
-                                    app.set_diagnostics_level(level, cx);
-                                });
-                            }),
-                        ),
-                    ))
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.logRetention"),
-                        Some(SharedString::from(t!("settings.logRetentionDesc"))),
-                        settings_segmented_control(
-                            "settings.general.diagnostics-retention",
-                            DIAGNOSTICS_RETENTION_DAYS
-                                .into_iter()
-                                .map(|days| format!("{days} {days_unit}")),
-                            settings_segmented_selected_index(
-                                &DIAGNOSTICS_RETENTION_DAYS,
-                                &retention,
-                            ),
-                            false,
-                            cx.listener(|this, index, _, cx| {
-                                let days =
-                                    DIAGNOSTICS_RETENTION_DAYS.get(*index).copied().unwrap_or(7);
-                                this.with_app(cx, |app, cx| {
-                                    app.set_diagnostics_retention_days(days, cx);
-                                });
-                            }),
-                        ),
-                    ))
-                    .child(settings_form_row(
-                        palette,
-                        t!("settings.logShardSize"),
-                        None,
-                        self.settings_select_control(
-                            "settings.general.diagnostics-shard-size",
-                            shard_options,
-                            self.settings
-                                .summary()
-                                .diagnostics_log_shard_bytes
-                                .to_string(),
-                            false,
+            .child(settings_search_item(
+                "settings.diagnostics",
+                settings_preference_section(
+                    palette,
+                    Some(t!("settings.diagnostics")),
+                    None,
+                    settings_preference_rows(palette)
+                        .child(settings_search_item(
+                            "settings.logLevel",
+                            settings_preference_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.logLevel"),
+                                Some(SharedString::from(t!("settings.logLevelDesc"))),
+                                settings_segmented_control(
+                                    "settings.general.diagnostics-level",
+                                    [
+                                        t!("settings.logLevelWarn"),
+                                        t!("settings.logLevelInfo"),
+                                        t!("settings.logLevelDebug"),
+                                    ],
+                                    settings_segmented_selected_index(
+                                        &DIAGNOSTICS_LEVELS,
+                                        &diagnostics_level.as_str(),
+                                    ),
+                                    false,
+                                    cx.listener(|this, index, _, cx| {
+                                        let level = DIAGNOSTICS_LEVELS
+                                            .get(*index)
+                                            .copied()
+                                            .unwrap_or("info");
+                                        this.with_app(cx, |app, cx| {
+                                            app.set_diagnostics_level(level, cx);
+                                        });
+                                    }),
+                                ),
+                            )
+                            .into_any_element(),
                             cx,
+                        ))
+                        .child(settings_search_item(
+                            "settings.logRetention",
+                            settings_preference_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.logRetention"),
+                                Some(SharedString::from(t!("settings.logRetentionDesc"))),
+                                settings_segmented_control(
+                                    "settings.general.diagnostics-retention",
+                                    DIAGNOSTICS_RETENTION_DAYS
+                                        .into_iter()
+                                        .map(|days| format!("{days} {days_unit}")),
+                                    settings_segmented_selected_index(
+                                        &DIAGNOSTICS_RETENTION_DAYS,
+                                        &retention,
+                                    ),
+                                    false,
+                                    cx.listener(|this, index, _, cx| {
+                                        let days = DIAGNOSTICS_RETENTION_DAYS
+                                            .get(*index)
+                                            .copied()
+                                            .unwrap_or(7);
+                                        this.with_app(cx, |app, cx| {
+                                            app.set_diagnostics_retention_days(days, cx);
+                                        });
+                                    }),
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        ))
+                        .child(settings_search_item(
+                            "settings.logShardSize",
+                            settings_preference_row(
+                                palette,
+                                self.content_width,
+                                t!("settings.logShardSize"),
+                                None,
+                                self.settings_select_control(
+                                    "settings.general.diagnostics-shard-size",
+                                    shard_options,
+                                    self.settings
+                                        .summary()
+                                        .diagnostics_log_shard_bytes
+                                        .to_string(),
+                                    false,
+                                    cx,
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_end()
+                                .gap_2()
+                                .child(settings_button(
+                                    "general-open-logs",
+                                    t!("settings.openLogs"),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.reveal_log_dir(cx);
+                                    }),
+                                ))
+                                .child(settings_button(
+                                    "general-export-diagnostics",
+                                    t!("settings.exportDiagnostics"),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.prompt_diagnostics_export(cx);
+                                    }),
+                                )),
                         ),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .justify_end()
-                            .gap_2()
-                            .child(settings_button(
-                                "general-open-logs",
-                                t!("settings.openLogs"),
-                                cx.listener(|this, _, _, cx| {
-                                    this.reveal_log_dir(cx);
-                                }),
-                            ))
-                            .child(settings_button(
-                                "general-export-diagnostics",
-                                t!("settings.exportDiagnostics"),
-                                cx.listener(|this, _, _, cx| {
-                                    this.prompt_diagnostics_export(cx);
-                                }),
-                            )),
-                    ),
+                )
+                .into_any_element(),
+                cx,
             ))
     }
 }

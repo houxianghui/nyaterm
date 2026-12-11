@@ -10,7 +10,7 @@ use rust_i18n::t;
 use crate::features::NyaTermApp;
 use crate::features::view_widgets::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
-    child_window_options, child_window_root, focus_child_window_shell_if_idle, open_child_window,
+    child_window_options, child_window_root, focus_child_window_shell_if_idle,
 };
 
 struct SyncGroupsWindow {
@@ -152,11 +152,15 @@ fn open_sync_groups_window(app: Entity<NyaTermApp>, cx: &mut App) {
     let spec = ChildWindowSpec::modal_editor(t!("syncGroup.title").to_string(), 960., 640.)
         .min_size(760., 480.);
     let chrome = spec.chrome();
-    let options = child_window_options(&spec, app.read(cx).shell.main_window(), cx);
+    let parent = app.read(cx).shell.main_window();
+    let options = child_window_options(&spec, parent, cx);
     let close_app = app.clone();
     let view_app = app.clone();
     let result: anyhow::Result<NyaWindowHandle> =
-        open_child_window(options, cx, move |window, cx| {
+        cx.open_window_sync(options, move |window, cx| {
+            if let Some(parent) = parent {
+                nyaterm_ui::sizing::inherit_window_metrics(parent.into(), window, cx);
+            }
             window.on_window_should_close(cx, move |window, cx| {
                 close_sync_groups_window(&close_app, window, cx);
                 true

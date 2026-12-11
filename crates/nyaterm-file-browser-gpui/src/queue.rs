@@ -2,7 +2,16 @@ use gpui::{
     AnyElement, App, CursorStyle, IntoElement, MouseButton, MouseDownEvent, Window, div,
     prelude::*, px, rgb,
 };
-use nyaterm_ui::{NyaButton, NyaButtonVariant, NyaScrollable, NyaTooltip, ThemePalette};
+use nyaterm_ui::sizing::UiMetrics;
+use nyaterm_ui::{
+    NyaButton, NyaButtonVariant, NyaDropdownMenu, NyaMenuItem, NyaScrollable, ThemePalette,
+};
+
+mod row;
+#[cfg(test)]
+mod tests;
+
+use self::row::queue_row;
 use rust_i18n::t;
 use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,12 +41,19 @@ pub struct QueueRow {
     pub tooltip: String,
     pub labels: String,
     pub progress: String,
+    pub progress_fraction: Option<f32>,
+    pub source_type: Option<nyaterm_files::sftp::SftpFileType>,
     pub speed: String,
     pub can_pause: bool,
     pub can_retry: bool,
 }
 pub struct QueueSnapshot {
-    pub rows: Vec<QueueRow>,
+    pub row_count: usize,
+    pub total_count: usize,
+    pub completed_count: usize,
+    pub active_count: usize,
+    pub failed_count: usize,
+    pub scroll: gpui::ListState,
     pub expanded: bool,
     pub filter: FileManagerQueueFilter,
     pub show_all: bool,
@@ -47,12 +63,14 @@ pub struct QueueSnapshot {
 pub enum QueueAction {
     Toggle,
     Filter(FileManagerQueueFilter),
-    ToggleAll,
+    ShowAll(bool),
     Resize(f32),
     Pause(String, bool),
     Cancel(String),
     Retry(String),
 }
+pub type QueueRowProvider = Rc<dyn Fn(usize, &App) -> Option<QueueRow>>;
+
 pub type QueueActionHandler = Rc<dyn Fn(QueueAction, &mut Window, &mut App)>;
 fn on_action(
     handler: &QueueActionHandler,
@@ -65,85 +83,157 @@ pub fn queue_view(
     snapshot: QueueSnapshot,
     palette: ThemePalette,
     handler: QueueActionHandler,
+    row: QueueRowProvider,
 ) -> AnyElement {
-    let jobs = snapshot.rows;
-    let active = jobs
-        .iter()
-        .filter(|job| {
-            matches!(
-                job.status,
-                QueueStatus::Queued
-                    | QueueStatus::Running
-                    | QueueStatus::Paused
-                    | QueueStatus::Cancelling
-            )
-        })
-        .count();
-    let failed = jobs
-        .iter()
-        .filter(|job| job.status == QueueStatus::Failed)
-        .count();
+    queue_view_with_metrics(snapshot, palette, UiMetrics::default(), handler, row)
+}
+
+pub fn queue_view_with_metrics(
+    snapshot: QueueSnapshot,
+    palette: ThemePalette,
+    metrics: UiMetrics,
+    handler: QueueActionHandler,
+    row: QueueRowProvider,
+) -> AnyElement {
     let mut header = div()
-        .h(px(30.))
+        .w_full()
         .min_w_0()
         .flex_none()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_1()
-        .px_2()
-        .border_t_1()
-        .border_color(rgb(palette.border))
+        .px_3()
+        .py_1()
+        .bg(rgb(palette.surface))
         .child(
-            NyaButton::new(
-                "fm-queue-toggle",
-                format!(
-                    "{} · {active} {} · {failed} {}",
-                    t!("panel.fileTransfer"),
-                    t!("fileManager.filterActive"),
-                    t!("fileManager.filterFailed")
-                ),
-            )
-            .small()
-            .on_click(on_action(&handler, QueueAction::Toggle)),
+            NyaButton::new("fm-queue-toggle", t!("panel.fileTransfer").to_string())
+                .icon(if snapshot.expanded {
+                    "icons/chevron-down.svg"
+                } else {
+                    "icons/menu/chevron-right.svg"
+                })
+                .small()
+                .metrics(metrics)
+                .variant(NyaButtonVariant::Ghost)
+                .tooltip(
+                    t!(if snapshot.expanded {
+                        "fileManager.hideQueue"
+                    } else {
+                        "fileManager.showQueue"
+                    })
+                    .to_string(),
+                )
+                .on_click(on_action(&handler, QueueAction::Toggle)),
         );
     if snapshot.expanded {
-        for (filter, key) in [
-            (FileManagerQueueFilter::All, "fileManager.filterAll"),
-            (FileManagerQueueFilter::Active, "fileManager.filterActive"),
+        for (filter, key, count) in [
+            (
+                FileManagerQueueFilter::All,
+                "fileManager.filterAll",
+                snapshot.total_count,
+            ),
+            (
+                FileManagerQueueFilter::Active,
+                "fileManager.filterActive",
+                snapshot.active_count,
+            ),
+            (
+                FileManagerQueueFilter::Failed,
+                "fileManager.filterFailed",
+                snapshot.failed_count,
+            ),
             (
                 FileManagerQueueFilter::Completed,
                 "fileManager.filterCompleted",
+                snapshot.completed_count,
             ),
-            (FileManagerQueueFilter::Failed, "fileManager.filterFailed"),
         ] {
             header = header.child(
-                NyaButton::new(format!("fm-filter-{filter:?}"), t!(key).to_string())
-                    .small()
-                    .variant(if snapshot.filter == filter {
-                        NyaButtonVariant::Primary
-                    } else {
-                        NyaButtonVariant::Ghost
-                    })
-                    .on_click(on_action(&handler, QueueAction::Filter(filter))),
+                NyaButton::new(
+                    format!("fm-filter-{filter:?}"),
+                    format!("{} {count}", t!(key)),
+                )
+                .small()
+                .metrics(metrics)
+                .variant(NyaButtonVariant::Ghost)
+                .selected(snapshot.filter == filter)
+                .selected_colors(rgb(palette.hover), rgb(palette.hover))
+                .on_click(on_action(&handler, QueueAction::Filter(filter))),
             );
         }
-        header = header.child(
-            NyaButton::new("fm-all-jobs", t!("fileManager.allJobs").to_string())
-                .small()
-                .variant(if snapshot.show_all {
-                    NyaButtonVariant::Primary
-                } else {
-                    NyaButtonVariant::Ghost
-                })
-                .on_click(on_action(&handler, QueueAction::ToggleAll)),
+        let scope_handler = handler.clone();
+        header = header.child(div().flex_1()).child(
+            NyaDropdownMenu::new("fm-queue-scope")
+                .label(
+                    t!(if snapshot.show_all {
+                        "fileManager.allTransfers"
+                    } else {
+                        "fileManager.managerJobs"
+                    })
+                    .to_string(),
+                )
+                .tooltip(t!("fileManager.queueScope").to_string())
+                .items_dynamic(move |_, _| {
+                    [
+                        (false, "fileManager.managerJobs"),
+                        (true, "fileManager.allTransfers"),
+                    ]
+                    .into_iter()
+                    .map(|(all, key)| {
+                        NyaMenuItem::action(t!(key).to_string())
+                            .checked(snapshot.show_all == all)
+                            .on_click(on_action(&scope_handler, QueueAction::ShowAll(all)))
+                    })
+                    .collect()
+                }),
         );
+    } else {
+        if snapshot.active_count > 0 {
+            header = header.child(div().text_xs().text_color(rgb(palette.text_muted)).child(
+                format!(
+                    "{} {}",
+                    snapshot.active_count,
+                    t!("fileManager.filterActive")
+                ),
+            ));
+        }
+        header = header.child(div().flex_1());
+        if snapshot.failed_count > 0 {
+            let handler = handler.clone();
+            header = header.child(
+                NyaButton::new(
+                    "fm-queue-failures",
+                    format!(
+                        "{} {}",
+                        snapshot.failed_count,
+                        t!("fileManager.filterFailed")
+                    ),
+                )
+                .small()
+                .metrics(metrics)
+                .variant(NyaButtonVariant::Ghost)
+                .text_color(rgb(palette.danger))
+                .on_click(move |_, window, cx| {
+                    handler(
+                        QueueAction::Filter(FileManagerQueueFilter::Failed),
+                        window,
+                        cx,
+                    );
+                    handler(QueueAction::Toggle, window, cx);
+                }),
+            );
+        }
     }
     let mut surface = div()
+        .w_full()
         .flex_none()
         .min_w_0()
         .flex()
         .flex_col()
-        .child(header.overflow_x_scrollbar());
+        .bg(rgb(palette.bg))
+        .border_t_1()
+        .border_color(rgb(palette.border));
     if snapshot.expanded {
         surface = surface.child(
             div()
@@ -151,6 +241,7 @@ pub fn queue_view(
                 .h(px(4.))
                 .w_full()
                 .cursor(CursorStyle::ResizeUpDown)
+                .hover(|style| style.bg(rgb(palette.hover)))
                 .on_mouse_down(MouseButton::Left, {
                     let handler = handler.clone();
                     move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -159,139 +250,50 @@ pub fn queue_view(
                     }
                 }),
         );
-        let mut list = div()
-            .id("fm-queue-rows")
-            .h(px(snapshot.height))
-            .min_w_0()
-            .overflow_y_scrollbar()
-            .px_2()
-            .flex()
-            .flex_col()
-            .gap_1();
-        let mut count = 0;
-        for job in jobs.into_iter().filter(|job| match snapshot.filter {
-            FileManagerQueueFilter::All => true,
-            FileManagerQueueFilter::Active => matches!(
-                job.status,
-                QueueStatus::Queued
-                    | QueueStatus::Running
-                    | QueueStatus::Paused
-                    | QueueStatus::Cancelling
-            ),
-            FileManagerQueueFilter::Completed => job.status == QueueStatus::Completed,
-            FileManagerQueueFilter::Failed => {
-                matches!(job.status, QueueStatus::Failed | QueueStatus::Cancelled)
-            }
-        }) {
-            count += 1;
-            let QueueRow {
-                tooltip,
-                labels,
-                progress,
-                speed,
-                name,
-                ..
-            } = job.clone();
-            let mut actions = div().flex().items_center().gap_1();
-            let can_pause = job.can_pause;
-            if can_pause
-                && matches!(
-                    job.status,
-                    QueueStatus::Queued | QueueStatus::Running | QueueStatus::Paused
+    }
+    surface = surface.child(header);
+    if snapshot.expanded {
+        let scroll = snapshot.scroll.clone();
+        let content = if snapshot.row_count == 0 {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_xs()
+                .text_color(rgb(palette.text_muted))
+                .child(
+                    t!(if snapshot.total_count == 0 {
+                        "fileTransfer.noTransfers"
+                    } else {
+                        "fileManager.queueEmptyFilter"
+                    })
+                    .to_string(),
                 )
-            {
-                let id = job.id.clone();
-                let paused = job.status == QueueStatus::Paused;
-                actions = actions.child(
-                    NyaButton::new(
-                        format!("fm-pause-{id}"),
-                        t!(if paused {
-                            "fileTransfer.resume"
-                        } else {
-                            "fileTransfer.pause"
-                        })
-                        .to_string(),
-                    )
-                    .small()
-                    .on_click(on_action(&handler, QueueAction::Pause(id, paused))),
-                );
-            }
-            if matches!(
-                job.status,
-                QueueStatus::Queued | QueueStatus::Running | QueueStatus::Paused
-            ) {
-                let id = job.id.clone();
-                actions = actions.child(
-                    NyaButton::new(
-                        format!("fm-cancel-{id}"),
-                        t!("fileTransfer.cancel").to_string(),
-                    )
-                    .small()
-                    .on_click(on_action(&handler, QueueAction::Cancel(id))),
-                );
-            }
-            if matches!(job.status, QueueStatus::Failed | QueueStatus::Cancelled) && job.can_retry {
-                let id = job.id.clone();
-                actions = actions.child(
-                    NyaButton::new(
-                        format!("fm-retry-{id}"),
-                        t!("fileTransfer.retry").to_string(),
-                    )
-                    .small()
-                    .on_click(on_action(&handler, QueueAction::Retry(id))),
-                );
-            }
-            list = list.child(
-                div()
-                    .id(gpui::SharedString::from(format!("fm-job-{}", job.id)))
-                    .h(px(54.))
-                    .flex_none()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .tooltip(move |window, cx| NyaTooltip::new(tooltip.clone()).build(window, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .text_xs()
-                            .child(div().truncate().child(name))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(format!("{labels} · {progress} · {speed}")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(240.))
-                            .truncate()
-                            .text_xs()
-                            .text_color(rgb(if job.status == QueueStatus::Failed {
-                                palette.warning
-                            } else {
-                                palette.text_muted
-                            }))
-                            .child(job.detail),
-                    )
-                    .child(actions),
-            );
-        }
-        if count == 0 {
-            list = list.child(
-                div()
-                    .py_3()
-                    .text_xs()
-                    .child(t!("fileTransfer.noTransfers").to_string()),
-            );
-        }
-        surface = surface.child(list);
+                .into_any_element()
+        } else {
+            gpui::list(scroll.clone(), move |index, _, cx| {
+                let Some(job) = row(index, cx) else {
+                    return div().into_any_element();
+                };
+                queue_row(job, palette, metrics, &handler)
+            })
+            .size_full()
+            .into_any_element()
+        };
+        surface = surface.child(
+            div()
+                .id("fm-queue-rows")
+                .debug_selector(|| "fm-queue-rows".to_string())
+                .w_full()
+                .h(px(snapshot.height))
+                .min_w_0()
+                .relative()
+                .overflow_hidden()
+                .px_3()
+                .child(content)
+                .vertical_scrollbar(&scroll),
+        );
     }
     surface.into_any_element()
 }
