@@ -156,6 +156,21 @@ impl SettingsPanel {
                     ))
                     .child(settings_form_row(
                         palette,
+                        t!("settings.legacyMotionReporting"),
+                        Some(SharedString::from(t!("settings.legacyMotionReportingDesc"))),
+                        settings_switch(
+                            palette,
+                            "interaction-legacy-motion-reporting",
+                            self.settings
+                                .summary()
+                                .interaction_terminal_legacy_motion_reporting,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_terminal_legacy_motion_reporting(cx)
+                            }),
+                        ),
+                    ))
+                    .child(settings_form_row(
+                        palette,
                         t!("settings.disableAlternateScreen"),
                         Some(SharedString::from(t!(
                             "settings.disableAlternateScreenDesc"

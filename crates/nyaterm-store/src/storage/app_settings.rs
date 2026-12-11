@@ -534,6 +534,11 @@ impl ConnectionStore {
                 &["interaction", "mouse_events_require_alt"],
                 false,
             ),
+            interaction_terminal_legacy_motion_reporting: json_bool(
+                &value,
+                &["interaction", "terminal_legacy_motion_reporting"],
+                false,
+            ),
             interaction_alternate_scroll: json_bool(
                 &value,
                 &["interaction", "alternate_scroll"],
@@ -1755,6 +1760,11 @@ impl ConnectionStore {
             &mut value,
             &["interaction", "mouse_events_require_alt"],
             serde_json::Value::Bool(settings.interaction_mouse_events_require_alt),
+        );
+        set_nested_json_value(
+            &mut value,
+            &["interaction", "terminal_legacy_motion_reporting"],
+            serde_json::Value::Bool(settings.interaction_terminal_legacy_motion_reporting),
         );
         set_nested_json_value(
             &mut value,

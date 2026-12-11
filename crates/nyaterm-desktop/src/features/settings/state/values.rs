@@ -167,6 +167,10 @@ impl SettingsFeatureState {
         self.summary.interaction_mouse_events_require_alt =
             !self.summary.interaction_mouse_events_require_alt;
     }
+    pub(in crate::features) fn toggle_terminal_legacy_motion_reporting(&mut self) {
+        self.summary.interaction_terminal_legacy_motion_reporting =
+            !self.summary.interaction_terminal_legacy_motion_reporting;
+    }
     pub(in crate::features) fn toggle_terminal_zoom_enabled(&mut self) {
         self.summary.interaction_terminal_zoom_enabled =
             !self.summary.interaction_terminal_zoom_enabled;

@@ -88,6 +88,13 @@ impl NyaTermApp {
             cx.stop_propagation();
             return;
         }
+        // Ctrl+Alt+Shift+M flips mouse passthrough for escape-mode apps that
+        // flood the screen with legacy `ESC[M` motion (e.g. Claude Code).
+        // The chord must come after local-mode keys so selection flows keep it.
+        if self.handle_terminal_mouse_passthrough_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if event.prefer_character_input
             && event
                 .keystroke
@@ -1422,6 +1429,29 @@ impl NyaTermApp {
             );
         }
         canvas
+    }
+
+    /// Ctrl+Alt+Shift+M toggles mouse passthrough for the active session so an
+    /// escape-mode app stuck on button-motion reporting stops flooding the
+    /// screen with `ESC[M` noise. Returns true when the chord was consumed.
+    fn handle_terminal_mouse_passthrough_key(
+        &mut self,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.is_held
+            || !event.keystroke.modifiers.control
+            || !event.keystroke.modifiers.alt
+            || !event.keystroke.modifiers.shift
+            || !event.keystroke.key.eq_ignore_ascii_case("m")
+        {
+            return false;
+        }
+        let Some(session_id) = self.session.active_id_owned() else {
+            return false;
+        };
+        self.toggle_terminal_mouse_passthrough(&session_id, cx);
+        true
     }
 }
 fn terminal_render_pressure_active(

@@ -5,8 +5,10 @@ use crate::terminal::{
 };
 use gpui::{Context, KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Window};
 use nyaterm_core::{
-    TerminalMouseReportEligibility, TerminalWireWriteKind, terminal_input_fanout_status,
-    terminal_mouse_report_should_send, terminal_wire_write_disposition,
+    TerminalMousePassthroughState, TerminalMouseReportEligibility, TerminalWireWriteKind,
+    terminal_input_fanout_status, terminal_mouse_passthrough_next,
+    terminal_mouse_passthrough_toggle_allowed, terminal_mouse_report_should_send,
+    terminal_wire_write_disposition,
 };
 use std::time::{Duration, Instant};
 
@@ -788,6 +790,18 @@ impl NyaTermApp {
         if !protocol.mouse_motion_reporting {
             return false;
         }
+        // An app that left 1003 on without 1006 sees X10-coded motion while its
+        // escape-code parser is idle, so every hover paints `ESC[M` noise onto
+        // the screen (the classic Claude Code "41M[555;" symptom). Local toggle
+        // turns reporting off and records a note: `toggle_terminal_mouse_passthrough`.
+        if !protocol.mouse_sgr
+            && !self
+                .settings
+                .summary()
+                .interaction_terminal_legacy_motion_reporting
+        {
+            return false;
+        }
         let Some(cell) =
             self.point_to_terminal_cell_for_session(Some(session_id.as_str()), event.position, cx)
         else {
@@ -889,6 +903,47 @@ impl NyaTermApp {
             return MouseReportWriteResult::Failed;
         }
         MouseReportWriteResult::Sent
+    }
+
+    /// Flip local mouse passthrough for a session: text mode (no reporting)
+    /// versus click-reporting mode (1000 + legacy X10). Escape-mode apps such
+    /// as Claude Code can leave button motion enabled, which floods the screen
+    /// with `ESC[M` noise; turning it off lets the user type and quit. Legacy
+    /// (non-SGR) encoding cannot be recovered this way because the app's
+    /// escape parser may be idle, so it is refused with a hint. Returns the
+    /// status written to the terminal feed, or `None` when nothing changed.
+    pub(in crate::features) fn toggle_terminal_mouse_passthrough(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if session_id.is_empty() || self.session.is_disconnected(session_id) {
+            return None;
+        }
+        if self.terminal.local_mode.is_active_for(Some(session_id)) {
+            return Some(rust_i18n::t!("terminalCtx.mousePassthroughLocalMode").to_string());
+        }
+        let protocol = self.terminal_protocol_state_for_session(session_id);
+        let state =
+            TerminalMousePassthroughState::new(protocol.mouse_reporting, protocol.mouse_sgr);
+        if !terminal_mouse_passthrough_toggle_allowed(state) {
+            return Some(rust_i18n::t!("terminalCtx.mousePassthroughLegacy").to_string());
+        }
+        let (next, bytes) = terminal_mouse_passthrough_next(state);
+        let status = rust_i18n::t!("terminalCtx.mousePassthrough", mode = next).to_string();
+        if let Err(error) = self.write_session_input_recorded(session_id, bytes) {
+            let status = rust_i18n::t!(
+                "terminalCtx.mousePassthroughFailed",
+                error = error.to_string()
+            )
+            .to_string();
+            self.shell.set_status(status.clone());
+            cx.notify();
+            return Some(status);
+        }
+        self.shell.set_status(status.clone());
+        cx.notify();
+        Some(status)
     }
 
     pub(in crate::features) fn finish_terminal_mouse_report(

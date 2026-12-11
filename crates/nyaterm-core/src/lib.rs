@@ -228,7 +228,11 @@ pub use terminal::input_tracker::{
     strip_terminal_command_prompt, terminal_input_tracker_below_min_chars,
     warm_terminal_input_tracker,
 };
-pub use terminal::mouse::{TerminalMouseReportEligibility, terminal_mouse_report_should_send};
+pub use terminal::mouse::{
+    TERMINAL_MOUSE_PASSTHROUGH_OFF, TerminalMousePassthroughState, TerminalMouseReportEligibility,
+    terminal_mouse_passthrough_next, terminal_mouse_passthrough_toggle_allowed,
+    terminal_mouse_report_should_send,
+};
 pub use terminal::resize::{
     TerminalBackendResize, TerminalResizeGeometry, TerminalViewportInsets,
     terminal_backend_resize_changed, terminal_resize_geometry_for_size,

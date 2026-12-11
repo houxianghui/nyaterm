@@ -358,6 +358,14 @@ impl NyaTermApp {
         self.save_interaction_settings(cx);
     }
 
+    pub(in crate::features) fn toggle_terminal_legacy_motion_reporting(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.toggle_terminal_legacy_motion_reporting();
+        self.save_interaction_settings(cx);
+    }
+
     pub(in crate::features) fn toggle_terminal_zoom_enabled(&mut self, cx: &mut Context<Self>) {
         self.settings.toggle_terminal_zoom_enabled();
         self.save_interaction_settings(cx);

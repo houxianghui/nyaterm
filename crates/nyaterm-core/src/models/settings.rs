@@ -638,6 +638,11 @@ pub struct AppSettingsSummary {
     pub interaction_terminal_right_click_action: TerminalRightClickAction,
     #[serde(default)]
     pub interaction_mouse_events_require_alt: bool,
+    /// Apps that leave 1003 on without 1006 would paint X10 `ESC[M` motion
+    /// reports onto the screen. Off keeps hover silent; opt in for apps that
+    /// rely on legacy motion reporting.
+    #[serde(default)]
+    pub interaction_terminal_legacy_motion_reporting: bool,
     /// xterm alternate-scroll emulation: on the alternate screen without mouse
     /// reporting, the wheel is sent as Up/Down cursor keys (DECSET 1007).
     #[serde(default = "default_true")]
@@ -925,6 +930,7 @@ impl Default for AppSettingsSummary {
             interaction_right_click_paste: false,
             interaction_terminal_right_click_action: TerminalRightClickAction::Menu,
             interaction_mouse_events_require_alt: false,
+            interaction_terminal_legacy_motion_reporting: false,
             interaction_alternate_scroll: true,
             interaction_disable_alternate_screen: false,
             interaction_terminal_zoom_enabled: true,

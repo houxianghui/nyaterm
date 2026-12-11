@@ -2008,6 +2008,7 @@ forward_app_action!(
     toggle_interaction_copy_on_select,
     toggle_interaction_free_type,
     toggle_mouse_events_require_alt,
+    toggle_terminal_legacy_motion_reporting,
     toggle_keyword_highlights,
     toggle_line_role_highlights,
     toggle_minimize_to_tray,

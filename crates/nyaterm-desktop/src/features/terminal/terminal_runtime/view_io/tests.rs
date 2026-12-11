@@ -2028,6 +2028,101 @@ fn retained_snapshot_from_before_history_rotation_is_not_painted() {
 }
 
 #[test]
+fn legacy_motion_reports_stay_silent_unless_enabled() {
+    use super::TerminalMouseReportRequest;
+    use crate::models::SessionLaunchConfig;
+    use nyaterm_transport::TelnetSessionConfig;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    let root = TestConfigDir::new("nyaterm-legacy-motion-gate");
+    let mut cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let app = app_with_visible_local_session(&mut cx, root.path(), "fixture");
+    cx.update_entity(&app, |app, _| {
+        let mut settings = app.settings.summary().clone();
+        settings.interaction_mouse_events_require_alt = false;
+        app.settings.replace_summary(settings);
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (manager, id) = cx.update_entity(&app, |app, _| {
+        let config = TelnetSessionConfig {
+            host: "127.0.0.1".into(),
+            port,
+            raw_tcp: true,
+            ..TelnetSessionConfig::default()
+        };
+        let manager = app.session.manager_handle();
+        let info = manager.create_telnet_session(config.clone()).unwrap();
+        let mut metadata = app.session.metadata("fixture").unwrap().clone();
+        metadata.launch_config = SessionLaunchConfig::Telnet(config);
+        app.session.register_session_metadata(&info.id, metadata);
+        app.session.select_active_session(&info.id);
+        app.terminal
+            .seed_session_view(info.id.clone(), "\x1b[?1003h\x1b[?1006l".into(), "UTF-8");
+        (manager, info.id)
+    });
+    let (mut stream, _) = listener.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut expected = Vec::new();
+    cx.update_entity(&app, |app, cx| {
+        let protocol = app.terminal_protocol_state_for_session(&id);
+        assert!(protocol.mouse_reporting);
+        assert!(protocol.mouse_motion_reporting);
+        assert!(!protocol.mouse_sgr);
+        let motion = |app: &mut crate::features::NyaTermApp,
+                      cx: &mut gpui::Context<crate::features::NyaTermApp>,
+                      col: u16| {
+            app.maybe_send_mouse_report_for_session(
+                TerminalMouseReportRequest {
+                    session_id: &id,
+                    button: 3,
+                    col,
+                    row: 2,
+                    press: true,
+                    motion: true,
+                    modifiers: gpui::Modifiers::default(),
+                },
+                cx,
+            )
+        };
+        // A stale 1003-without-1006 app must not paint `ESC[M` noise on hover.
+        assert!(!motion(app, cx, 4));
+        let mut settings = app.settings.summary().clone();
+        settings.interaction_terminal_legacy_motion_reporting = true;
+        app.settings.replace_summary(settings);
+        assert!(motion(app, cx, 4));
+        expected.extend_from_slice(b"\x1b[MG%%");
+        // SGR motion ignores the legacy opt-in and keeps its own encoding.
+        app.terminal
+            .view
+            .views
+            .get_mut(&id)
+            .unwrap()
+            .protocol_state
+            .mouse_sgr = true;
+        assert!(motion(app, cx, 9));
+        expected.extend_from_slice(b"\x1b[<35;10;3M");
+        app.terminal
+            .view
+            .views
+            .get_mut(&id)
+            .unwrap()
+            .protocol_state
+            .mouse_sgr = false;
+        app.write_session_protocol_response(&id, b"END").unwrap();
+        expected.extend_from_slice(b"END");
+    });
+    let mut actual = vec![0; expected.len()];
+    stream.read_exact(&mut actual).unwrap();
+    assert_eq!(actual, expected);
+    manager.close(&id).unwrap();
+}
+
+#[test]
 fn cached_mouse_drag_targets_cannot_bypass_target_exclusion() {
     use super::TerminalMouseReportRequest;
     use crate::models::SessionLaunchConfig;
