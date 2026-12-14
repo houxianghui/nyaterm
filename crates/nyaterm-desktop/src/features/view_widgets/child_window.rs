@@ -1,5 +1,7 @@
 //! Application window options; shell widgets and placement live in nyaterm-ui.
-use gpui::{App, Entity, Render, Window, WindowHandle, WindowOptions};
+use gpui::{App, WindowOptions};
+#[cfg(test)]
+use gpui::{Entity, Render, Window, WindowHandle};
 use nyaterm_ui::NyaWindowHandle;
 pub(in crate::features) use nyaterm_ui::child_window::shell::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_root,
