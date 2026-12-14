@@ -53,7 +53,7 @@ pub(in crate::features) fn open_child_window<V: 'static + Render>(
     cx: &mut App,
     build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> anyhow::Result<WindowHandle<V>> {
-    cx.open_window(options, |window, cx| {
+    cx.open_window_sync(options, |window, cx| {
         #[cfg(target_os = "windows")]
         crate::platform::apply_rounded_window_corners(window);
         build_root_view(window, cx)

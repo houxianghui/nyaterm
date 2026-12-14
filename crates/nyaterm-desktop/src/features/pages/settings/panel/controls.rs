@@ -455,6 +455,13 @@ impl SettingsPanel {
         self.register_select_entity(id, select, cx)
     }
 
+    pub(in crate::features::pages::settings) fn select_entity_state(
+        &self,
+        id: &str,
+    ) -> Option<Entity<NyaSelectState>> {
+        self.selects.field(&SharedString::from(id))
+    }
+
     fn register_select_entity(
         &mut self,
         id: SharedString,

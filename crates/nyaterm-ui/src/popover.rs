@@ -273,7 +273,6 @@ impl RenderOnce for NyaPopover {
         if open != previous_open
             && let Some(handler) = self.on_open_change.as_ref()
         {
-            let open = open;
             handler(&open, window, cx);
         }
         anchor_state.update(cx, |anchor, _| {
