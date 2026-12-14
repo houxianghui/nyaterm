@@ -6,6 +6,7 @@ use rust_i18n::t;
 use std::borrow::Cow;
 
 use gpui::{Context, FontWeight, IntoElement, SharedString, div, prelude::*, px, rgb};
+#[cfg(test)]
 use nyaterm_core::TerminalRightClickAction;
 use nyaterm_ui::NyaSelectOption;
 
