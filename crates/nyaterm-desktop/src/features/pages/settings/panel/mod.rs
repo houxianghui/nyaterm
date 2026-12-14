@@ -315,6 +315,19 @@ impl SettingsPanel {
         })
     }
 
+    /// Read-only app access for painting helpers; unlike `with_app` this does
+    /// not schedule a settings panel refresh.
+    pub(in crate::features::pages::settings) fn with_app_read<R: Default>(
+        &self,
+        cx: &gpui::App,
+        f: impl FnOnce(&NyaTermApp) -> R,
+    ) -> R {
+        let Some(app) = self.app.upgrade() else {
+            return R::default();
+        };
+        app.read_with(cx, |app, _| f(app))
+    }
+
     pub(in crate::features::pages::settings) fn app_runtime(
         &self,
         cx: &Context<Self>,

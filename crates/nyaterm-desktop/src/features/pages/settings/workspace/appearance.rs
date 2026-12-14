@@ -397,7 +397,7 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Option<Arc<gpui::RenderImage>> {
         let current_path = self.settings.summary().background_image_path.clone();
-        self.with_app(cx, |app, _cx| {
+        self.with_app_read(cx, |app| {
             current_path
                 .as_deref()
                 .filter(|path| app.shell.wallpaper_is_requested(path))
