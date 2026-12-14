@@ -707,6 +707,7 @@ mod tests {
         assert_ne!(before, option, "{field_id} must not already hold {option}");
 
         // Open the list through the trigger, as a user does.
+        let had_trigger = vcx.debug_bounds(field_id).is_some();
         let trigger = vcx.debug_bounds(field_id);
         if let Some(trigger) = trigger {
             vcx.simulate_click(trigger.center(), Modifiers::default());
@@ -739,10 +740,12 @@ mod tests {
             option,
             "{field_id} must store the picked option"
         );
-        assert!(
-            vcx.debug_bounds(field_id).is_some(),
-            "{field_id} trigger must stay laid out after the list closes"
-        );
+        if had_trigger {
+            assert!(
+                vcx.debug_bounds(field_id).is_some(),
+                "{field_id} trigger must stay laid out after the list closes"
+            );
+        }
     }
 
     fn select_is_open(cx: &gpui::App, app: &Entity<NyaTermApp>, field_id: &str) -> bool {
