@@ -24,6 +24,9 @@ class WindowsResourcesTests(unittest.TestCase):
             ["rustc", "-vV"], text=True,
         ).splitlines() if line.startswith("host: "))
         with tempfile.TemporaryDirectory() as directory:
+            # Keep the workspace's locked dependency graph in the fixture so
+            # offline resolution cannot select a newly yanked transitive crate.
+            shutil.copy2(ROOT / "Cargo.lock", Path(directory) / "Cargo.lock")
             # `build.rs` resolves the identity from the grandparent of its manifest
             # directory. That is right for the real crate but not reproducible from a
             # temp fixture at every path length, so the copy names the identity path
