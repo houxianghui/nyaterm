@@ -790,18 +790,6 @@ impl NyaTermApp {
         if !protocol.mouse_motion_reporting {
             return false;
         }
-        // An app that left 1003 on without 1006 sees X10-coded motion while its
-        // escape-code parser is idle, so every hover paints `ESC[M` noise onto
-        // the screen (the classic Claude Code "41M[555;" symptom). Local toggle
-        // turns reporting off and records a note: `toggle_terminal_mouse_passthrough`.
-        if !protocol.mouse_sgr
-            && !self
-                .settings
-                .summary()
-                .interaction_terminal_legacy_motion_reporting
-        {
-            return false;
-        }
         let Some(cell) =
             self.point_to_terminal_cell_for_session(Some(session_id.as_str()), event.position, cx)
         else {
@@ -881,6 +869,19 @@ impl NyaTermApp {
             motion,
             mouse_drag_reporting: protocol.mouse_drag_reporting,
         }) {
+            return MouseReportWriteResult::NotHandled;
+        }
+        // An app that left 1003 on without 1006 sees X10-coded unbuttoned
+        // motion while its escape-code parser is idle, so every hover paints
+        // `ESC[M` noise onto the screen (Claude Code "41M[555;").
+        if motion
+            && button == 3
+            && !protocol.mouse_sgr
+            && !self
+                .settings
+                .summary()
+                .interaction_terminal_legacy_motion_reporting
+        {
             return MouseReportWriteResult::NotHandled;
         }
         let bytes = protocol.encode_mouse_report(

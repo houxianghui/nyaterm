@@ -2095,7 +2095,7 @@ fn legacy_motion_reports_stay_silent_unless_enabled() {
         settings.interaction_terminal_legacy_motion_reporting = true;
         app.settings.replace_summary(settings);
         assert!(motion(app, cx, 4));
-        expected.extend_from_slice(b"\x1b[MG%%");
+        expected.extend_from_slice(b"\x1b[MC%#");
         // SGR motion ignores the legacy opt-in and keeps its own encoding.
         app.terminal
             .view
