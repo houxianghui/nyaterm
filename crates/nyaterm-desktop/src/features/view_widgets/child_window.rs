@@ -48,6 +48,7 @@ pub(in crate::features) fn child_window_options(
 /// silently losing the rounded frame. The configuration is best-effort -- on
 /// Windows 10, headless test windows, or any native failure the window still
 /// opens with square corners.
+#[cfg(test)]
 pub(in crate::features) fn open_child_window<V: 'static + Render>(
     options: WindowOptions,
     cx: &mut App,

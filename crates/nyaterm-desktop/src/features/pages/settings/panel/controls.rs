@@ -455,6 +455,7 @@ impl SettingsPanel {
         self.register_select_entity(id, select, cx)
     }
 
+    #[cfg(test)]
     pub(in crate::features::pages::settings) fn select_entity_state(
         &self,
         id: &str,

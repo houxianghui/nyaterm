@@ -15,7 +15,7 @@ pub(in crate::features) use child_window::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_options,
     child_window_root, focus_child_window_shell_if_idle,
     init_key_bindings as init_child_window_key_bindings, modal_scrim_is_drawn,
-    modal_scrim_owns_input, open_child_window,
+    modal_scrim_owns_input,
 };
 
 mod inspector_widgets;
@@ -32,7 +32,7 @@ pub(in crate::features) use rows::cloud_sync_history_row;
 
 pub(in crate::features) use nyaterm_ui::icons::{
     color_icon, connection_spinner, connection_type_icon, mono_icon, nyaterm_app_icon,
-    nyaterm_logo_mark, themed_icon, transfer_entry_icon,
+    nyaterm_logo_mark, themed_icon,
 };
 
 pub(in crate::features) mod cloud_sync_conflict;
