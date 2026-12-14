@@ -26,7 +26,6 @@ class WindowsResourcesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             # Keep the workspace's locked dependency graph in the fixture so
             # offline resolution cannot select a newly yanked transitive crate.
-            shutil.copy2(ROOT / "Cargo.lock", Path(directory) / "Cargo.lock")
             # `build.rs` resolves the identity from the grandparent of its manifest
             # directory. That is right for the real crate but not reproducible from a
             # temp fixture at every path length, so the copy names the identity path
@@ -34,6 +33,7 @@ class WindowsResourcesTests(unittest.TestCase):
             scratch = Path(directory).resolve()
             root = scratch / "fixture"
             root.mkdir()
+            shutil.copy2(ROOT / "Cargo.lock", root / "Cargo.lock")
             identity = scratch / ".product-identity.json"
             shutil.copy2(ROOT / ".product-identity.json", identity)
             (root / "build").mkdir()
