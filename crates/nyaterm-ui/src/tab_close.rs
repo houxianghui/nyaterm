@@ -86,7 +86,7 @@ impl RenderOnce for NyaTabCloseButton {
         // Flat tabs paint no surface of their own, so the action needs a
         // visible tint; capsules with a fill only need the glyph to darken.
         let hover_surface = || gpui::rgba((palette.text << 8) | 0x1a);
-        let button = Button::new(self.id)
+        Button::new(self.id)
             .debug_selector(move || debug_id.to_string())
             .ghost()
             .size(px(20.))
@@ -168,7 +168,6 @@ impl RenderOnce for NyaTabCloseButton {
                 if let Some(on_click) = &self.on_click {
                     on_click(event, window, cx);
                 }
-            });
-        button
+            })
     }
 }
