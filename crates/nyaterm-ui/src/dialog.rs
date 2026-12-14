@@ -21,7 +21,6 @@ mod tests;
 
 pub struct NyaDialog {
     inner: Dialog,
-    focus_first_control: bool,
     shell_focus: Option<FocusHandle>,
     pointer_confirm: Rc<Cell<bool>>,
 }
@@ -65,16 +64,9 @@ impl NyaDialog {
     fn from_component(inner: Dialog, shell_focus: Option<FocusHandle>) -> Self {
         Self {
             inner,
-            focus_first_control: false,
             shell_focus,
             pointer_confirm: Rc::new(Cell::new(false)),
         }
-    }
-
-    /// Focus the first Tab stop inside the dialog once it opens.
-    pub fn focus_first_control(mut self, focus: bool) -> Self {
-        self.focus_first_control = focus;
-        self
     }
 
     pub fn title(mut self, title: impl IntoElement + 'static) -> Self {
@@ -201,7 +193,7 @@ pub struct NyaConfirmDialog {
 impl NyaConfirmDialog {
     pub fn new(dialog: NyaDialog, footer: NyaDialogFooter) -> Self {
         Self {
-            dialog: dialog.confirm(footer).focus_first_control(true),
+            dialog: dialog.confirm(footer),
             on_confirm: None,
         }
     }
@@ -458,7 +450,6 @@ impl NyaDialogWindowExt for Window {
         // visible, so schedule the opt-in focus move exactly once per opening.
         // On the first build the dialog's Tab stops are not laid out yet; the
         // next-frame callback uses the first completed rendered frame instead.
-        let focus_guard = Rc::new(Cell::new(false));
         let shell_focus = Rc::new(RefCell::new(None));
         let shell_focus_slot = Rc::clone(&shell_focus);
         let lifecycle = self.open_tracked_dialog(cx, move |dialog, window, cx| {
@@ -473,9 +464,6 @@ impl NyaDialogWindowExt for Window {
                 window,
                 cx,
             );
-            if built.focus_first_control && !focus_guard.replace(true) {
-                window.on_next_frame(|window, cx| window.focus_next(cx));
-            }
             built
                 .into_component()
                 .font(crate::theme_bridge::component_typography(cx).font)
