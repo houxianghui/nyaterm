@@ -868,11 +868,13 @@ fn terminal_color_queries_follow_theme_preview_and_draft_cancellation_without_vi
         app.update_theme_mode(ThemeMode::System, cx);
         app.system_appearance_changed(SystemAppearance::Dark, cx);
     });
-    assert_eq!(ask(), "\x1b]11;rgb:0d0d/1111/1717\x07");
+    let dark_bg = app.update(&mut cx, |app, _| app.terminal_theme_palette().terminal_bg);
+    assert_eq!(ask(), theme_bg_reply(dark_bg));
     app.update(&mut cx, |app, cx| {
         app.system_appearance_changed(SystemAppearance::Light, cx);
     });
-    assert_eq!(ask(), "\x1b]11;rgb:ffff/ffff/ffff\x07");
+    let light_bg = app.update(&mut cx, |app, _| app.terminal_theme_palette().terminal_bg);
+    assert_eq!(ask(), theme_bg_reply(light_bg));
     app.update(&mut cx, |app, cx| {
         app.set_terminal_theme(Some("dracula"), cx);
         app.system_appearance_changed(SystemAppearance::Dark, cx);
