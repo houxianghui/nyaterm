@@ -144,28 +144,27 @@ impl SettingsPanel {
                                 self.content_width,
                                 t!("settings.terminalRightClickAction"),
                                 None,
-                                settings_segmented_control(
+                                self.settings_choice_control(
                                     "settings.interaction.terminal-right-click-action",
-                                    [
-                                        t!("settings.terminalRightClickNone"),
-                                        t!("settings.terminalRightClickMenu"),
-                                        t!("settings.terminalRightClickPaste"),
+                                    vec![
+                                        NyaSelectOption::new(
+                                            "none",
+                                            t!("settings.terminalRightClickNone"),
+                                        ),
+                                        NyaSelectOption::new(
+                                            "menu",
+                                            t!("settings.terminalRightClickMenu"),
+                                        ),
+                                        NyaSelectOption::new(
+                                            "paste",
+                                            t!("settings.terminalRightClickPaste"),
+                                        ),
                                     ],
-                                    terminal_right_click_selected_index(
-                                        self.settings
-                                            .summary()
-                                            .interaction_terminal_right_click_action,
-                                    ),
-                                    false,
-                                    cx.listener(|this, index, _, cx| {
-                                        let Some(action) = terminal_right_click_action(*index)
-                                        else {
-                                            return;
-                                        };
-                                        this.with_app(cx, |app, cx| {
-                                            app.set_terminal_right_click_action(action, cx);
-                                        });
-                                    }),
+                                    self.settings
+                                        .summary()
+                                        .interaction_terminal_right_click_action
+                                        .compat_value(),
+                                    cx,
                                 ),
                             )
                             .into_any_element(),
@@ -514,6 +513,7 @@ fn settings_field_meta(
         )
 }
 
+#[cfg(test)]
 fn terminal_right_click_selected_index(action: TerminalRightClickAction) -> Option<usize> {
     TERMINAL_RIGHT_CLICK_ACTIONS
         .iter()
