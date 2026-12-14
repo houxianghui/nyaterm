@@ -12,11 +12,9 @@ use nyaterm_ui::NyaSelectOption;
 use crate::features::{pages::settings::panel::SettingsPanel, shell::TAB_MOUSE_ACTIONS};
 use crate::theme::ThemePalette;
 
-use super::super::{
-    settings_preference_row, settings_preference_section, settings_segmented_control,
-    settings_switch,
-};
+use super::super::{settings_preference_row, settings_preference_section, settings_switch};
 
+#[cfg(test)]
 const TERMINAL_RIGHT_CLICK_ACTIONS: [TerminalRightClickAction; 3] = [
     TerminalRightClickAction::None,
     TerminalRightClickAction::Menu,
@@ -520,6 +518,7 @@ fn terminal_right_click_selected_index(action: TerminalRightClickAction) -> Opti
         .position(|candidate| *candidate == action)
 }
 
+#[cfg(test)]
 fn terminal_right_click_action(index: usize) -> Option<TerminalRightClickAction> {
     TERMINAL_RIGHT_CLICK_ACTIONS.get(index).copied()
 }
