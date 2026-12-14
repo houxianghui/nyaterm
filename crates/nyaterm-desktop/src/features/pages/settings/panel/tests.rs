@@ -993,6 +993,7 @@ fn settings_segmented_choice_and_select_fallback_share_draft_and_cancel() {
     );
     let choice = vcx
         .debug_bounds("settings.interaction.terminal-right-click-action-choice")
+        .or_else(|| vcx.debug_bounds("settings.interaction.terminal-right-click-action"))
         .unwrap();
     let mut paste = choice.center();
     paste.x += choice.size.width / 3.;
