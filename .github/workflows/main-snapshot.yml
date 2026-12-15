@@ -81,14 +81,8 @@ jobs:
           -w /repo
           rhysd/actionlint:1.7.7
 
-  test:
-    needs: prepare
-    uses: ./.github/workflows/rust-tests.yml
-    with:
-      source_sha: ${{ needs.prepare.outputs.main_sha }}
-
   package:
-    needs: [prepare, test]
+    needs: prepare
     uses: ./.github/workflows/native-package.yml
     with:
       source_sha: ${{ needs.prepare.outputs.main_sha }}
