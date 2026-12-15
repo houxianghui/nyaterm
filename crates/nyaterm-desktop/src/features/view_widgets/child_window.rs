@@ -1,5 +1,7 @@
 //! Application window options; shell widgets and placement live in nyaterm-ui.
-use gpui::{App, Entity, Render, Window, WindowHandle, WindowOptions};
+use gpui::{App, WindowOptions};
+#[cfg(test)]
+use gpui::{Entity, Render, Window, WindowHandle};
 use nyaterm_ui::NyaWindowHandle;
 pub(in crate::features) use nyaterm_ui::child_window::shell::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_root,
@@ -48,12 +50,13 @@ pub(in crate::features) fn child_window_options(
 /// silently losing the rounded frame. The configuration is best-effort -- on
 /// Windows 10, headless test windows, or any native failure the window still
 /// opens with square corners.
+#[cfg(test)]
 pub(in crate::features) fn open_child_window<V: 'static + Render>(
     options: WindowOptions,
     cx: &mut App,
     build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> anyhow::Result<WindowHandle<V>> {
-    cx.open_window(options, |window, cx| {
+    cx.open_window_sync(options, |window, cx| {
         #[cfg(target_os = "windows")]
         crate::platform::apply_rounded_window_corners(window);
         build_root_view(window, cx)

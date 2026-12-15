@@ -13,6 +13,8 @@ use std::time::Instant;
 
 mod input;
 pub(in crate::features) mod labels;
+mod mtp;
+mod performance;
 mod runtime;
 mod settings;
 mod surface;
@@ -69,7 +71,8 @@ pub(super) struct ScreenState {
     handle: Option<ScreenHandle>,
     attempt: u64,
     physical_keys: HashSet<u32>,
-    frame: Option<Frame>,
+    frame: Option<(Frame, Instant)>,
+    performance: performance::PresentationMetrics,
     texture: Option<ScreenTexture>,
     texture_size: Option<(u32, u32)>,
     requested_format: Option<nyaterm_android::ipc::PixelFormat>,
@@ -104,6 +107,7 @@ impl ScreenState {
             attempt,
             physical_keys: HashSet::new(),
             frame: None,
+            performance: performance::PresentationMetrics::default(),
             texture: None,
             texture_size: None,
             requested_format: None,
@@ -128,6 +132,7 @@ impl ScreenState {
     }
 }
 pub(in crate::features) struct AndroidFeatureState {
+    pub(super) mtp: mtp::MtpFeatureState,
     pub(super) devices: HashMap<String, DeviceLease>,
     pub(super) views: HashMap<String, AndroidView>,
     screens: HashMap<String, ScreenState>,
@@ -153,6 +158,7 @@ pub(in crate::features) struct AndroidFeatureState {
 impl AndroidFeatureState {
     pub(in crate::features) fn new(tracker: SharedDeviceService) -> Self {
         Self {
+            mtp: Default::default(),
             devices: HashMap::new(),
             views: HashMap::new(),
             screens: HashMap::new(),
@@ -378,7 +384,11 @@ impl AndroidFeatureState {
                 self.devices.remove(key);
             }
         }
-        let discovery = (!views.is_empty() || !devices.is_empty()).then(|| self.tracker.lease());
+        let discovery = (!devices.is_empty()
+            || views.iter().any(|view| {
+                view.view.kind != nyaterm_core::models::android::AndroidViewKind::Files
+            }))
+        .then(|| self.tracker.lease());
         AndroidTabTransfer {
             views,
             devices,
@@ -397,7 +407,13 @@ impl AndroidFeatureState {
         // Hold discovery across a window move: the source releases as soon as
         // its tab is gone, which would otherwise stop adb under the session
         // that just arrived here.
-        if !bundle.devices.is_empty() || !bundle.views.is_empty() {
+        if !bundle.devices.is_empty()
+            || _transfer_discovery.is_some()
+            || bundle
+                .views
+                .iter()
+                .any(|view| view.view.kind != nyaterm_core::models::android::AndroidViewKind::Files)
+        {
             self.sync_discovery(true);
         }
         for (key, lease) in bundle.devices {

@@ -15,7 +15,7 @@ use crate::features::{
 use crate::models::{QuickCommandSortMode, QuickCommandViewMode};
 use crate::widgets::small_button;
 use nyaterm_ui::{
-    NyaContextMenu, NyaDropdownMenu, NyaMenuItem, NyaScrollable, NyaSearchInput, NyaTooltip,
+    NyaContextMenu, NyaDropdownMenu, NyaIconButton, NyaMenuItem, NyaScrollable, NyaSearchInput,
     radius_md, radius_sm,
 };
 
@@ -467,6 +467,17 @@ impl NyaTermApp {
                         }),
                     ))
                     .child(quick_command_toolbar_divider(palette))
+                    .child(
+                        NyaIconButton::new("terminal-macros-open", "icons/file/terminal.svg")
+                            .size(px(24.))
+                            .icon_size(px(15.))
+                            .color(rgb(palette.text_muted))
+                            .tooltip(t!("automation.title"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close_quick_command_toolbar_popovers();
+                                this.open_terminal_macros(cx);
+                            })),
+                    )
                     .child(quick_command_ai_popover_button(
                         toolbar_context,
                         QuickCommandAiPopoverConfig {
@@ -881,36 +892,15 @@ pub(super) fn quick_command_toolbar_icon_button(
     tooltip: impl Into<String>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let tooltip = tooltip.into();
-    div()
-        .id(SharedString::from(id))
-        .debug_selector(move || id.to_string())
-        .size(px(24.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(radius_md())
-        .text_color(if active {
-            rgb(palette.link)
-        } else {
-            rgb(palette.text_muted)
-        })
-        .cursor_pointer()
-        .hover(|this| this.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
-        .child(
-            svg()
-                .size(px(15.))
-                .flex_none()
-                .path(icon_path)
-                .text_color(if active {
-                    rgb(palette.link)
-                } else {
-                    rgb(palette.text_muted)
-                }),
-        )
-        .tooltip(move |window, cx| NyaTooltip::new(tooltip.clone()).build(window, cx))
-        .on_click(on_click)
+    nyaterm_ui::presentation::actions::quick_command_toolbar_button(
+        palette,
+        id,
+        icon_path,
+        active,
+        tooltip.into(),
+    )
+    .rounded(radius_md())
+    .on_click(on_click)
 }
 
 pub(super) fn quick_command_toolbar_divider(

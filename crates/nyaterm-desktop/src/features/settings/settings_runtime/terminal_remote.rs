@@ -83,7 +83,7 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) {
         self.settings.set_terminal_scrollback_lines(value);
-        if !self.shell.has_settings_draft() {
+        if !self.settings.has_settings_draft() {
             self.enforce_terminal_scrollback_limit();
         }
         self.save_terminal_settings(cx);
@@ -172,6 +172,18 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) {
         self.settings.toggle_terminal_reconnect_restore_cwd();
+        self.save_terminal_settings(cx);
+    }
+
+    pub(in crate::features) fn toggle_terminal_duplicate_inherit_cwd(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.toggle_terminal_duplicate_inherit_cwd();
+        if !self.settings.summary().terminal_duplicate_inherit_cwd {
+            self.terminal.cancel_all_directory_inheritance();
+            self.session.cancel_pending_directory_inheritance();
+        }
         self.save_terminal_settings(cx);
     }
 

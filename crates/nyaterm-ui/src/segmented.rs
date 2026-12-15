@@ -139,37 +139,40 @@ impl RenderOnce for NyaSegmentedControl {
                 }
             })
             .collect::<Vec<_>>();
-        let group = ToggleGroup::new(id)
+        let group = ToggleGroup::new(id.clone())
             .axis(Axis::Horizontal)
             .child(h_flex().items_center().children(items));
 
-        div().child(group).on_key_down(move |event, window, cx| {
-            if disabled || item_count == 0 {
-                return;
-            }
-            let Some(current) = item_focuses
-                .iter()
-                .position(|focus| focus.is_focused(window))
-            else {
-                return;
-            };
-            let next = match event.keystroke.key.as_str() {
-                "left" => current.saturating_sub(1),
-                "right" => current.saturating_add(1).min(item_count - 1),
-                "home" => 0,
-                "end" => item_count - 1,
-                _ => return,
-            };
+        div()
+            .debug_selector(move || format!("{id}-choice"))
+            .child(group)
+            .on_key_down(move |event, window, cx| {
+                if disabled || item_count == 0 {
+                    return;
+                }
+                let Some(current) = item_focuses
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
+                else {
+                    return;
+                };
+                let next = match event.keystroke.key.as_str() {
+                    "left" => current.saturating_sub(1),
+                    "right" => current.saturating_add(1).min(item_count - 1),
+                    "home" => 0,
+                    "end" => item_count - 1,
+                    _ => return,
+                };
 
-            window.prevent_default();
-            cx.stop_propagation();
-            item_focuses[next].focus(window, cx);
-            if Some(next) != previous
-                && let Some(handler) = &keyboard_on_select
-            {
-                handler(&next, window, cx);
-            }
-        })
+                window.prevent_default();
+                cx.stop_propagation();
+                item_focuses[next].focus(window, cx);
+                if Some(next) != previous
+                    && let Some(handler) = &keyboard_on_select
+                {
+                    handler(&next, window, cx);
+                }
+            })
     }
 }
 

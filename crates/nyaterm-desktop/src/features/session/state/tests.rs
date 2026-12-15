@@ -1416,13 +1416,13 @@ fn session_state_owns_live_runtime_and_initializes_transient_state() {
     sessions.record_command_history("session-a", "cargo check");
     assert_eq!(
         sessions.command_history_for("session-a"),
-        Some(["cargo check".to_string(), "git status".to_string()].as_slice())
+        Some(vec!["cargo check".to_string(), "git status".to_string()])
     );
     sessions.migrate_command_history("session-a", "session-b");
     sessions.remove_command_from_all_history("git status");
     assert_eq!(
         sessions.command_history_for("session-b"),
-        Some(["cargo check".to_string()].as_slice())
+        Some(vec!["cargo check".to_string()])
     );
 
     assert!(sessions.begin_reconnect_action("session-b".to_string()));
@@ -1572,11 +1572,24 @@ fn transferring_split_session_catalog_preserves_order_metadata_and_pending_event
     source.set_tab_locked("root", true);
     source.record_command_history("leaf", "ls");
     source.record_command_history("leaf", "ls");
+    source.record_automatic_command_history(
+        "root",
+        "transfer-execution",
+        "pwd",
+        "__DF_CMD_START_transfer-execution__",
+        super::command_history::CommandHistorySource::Mcp,
+        false,
+    );
+    source.set_command_history_filter(
+        "root",
+        super::command_history::CommandHistoryFilter::Automatic,
+    );
+
     source.notices.push(
         "root",
         crate::features::session::notices::SessionNoticeKind::Error("move fixture".into()),
     );
-    source.notices.dismiss("root", "session-error");
+    source.notices.dismiss_all("root", None);
     source.notices.push(
         "leaf",
         crate::features::session::notices::SessionNoticeKind::OutputDropped(17),
@@ -1606,6 +1619,28 @@ fn transferring_split_session_catalog_preserves_order_metadata_and_pending_event
     assert_eq!(source.pending_event_count(), 0);
     assert_eq!(target.pending_event_count(), 2);
     assert_eq!(target.command_history_for("leaf").unwrap(), &["ls", "ls"]);
+    let automatic = target
+        .session_history_entry("root", "transfer-execution")
+        .unwrap();
+    assert_eq!(automatic.command, "pwd");
+    assert_eq!(
+        automatic.source,
+        super::command_history::CommandHistorySource::Mcp
+    );
+    assert!(
+        target.command_history_filter("root")
+            == super::command_history::CommandHistoryFilter::Automatic
+    );
+    assert!(
+        source
+            .session_history_entry("root", "transfer-execution")
+            .is_none()
+    );
+    assert_eq!(
+        target.take_recorded_command_submission("root", "__DF_CMD_START_transfer-execution__"),
+        Some(super::CommandHistoryLearning::Automatic)
+    );
+
     for _ in 0..2 {
         assert!(
             target
@@ -2002,7 +2037,7 @@ fn reconnect_presentation_migration_preserves_destination_overrides() {
     assert!(!sessions.tab_is_locked("old"));
     assert_eq!(
         sessions.command_history_for("new"),
-        Some(["pwd".to_string()].as_slice())
+        Some(vec!["pwd".to_string()])
     );
     assert!(sessions.command_history_for("old").is_none());
 }
@@ -3002,4 +3037,57 @@ fn serial_occupancy_tracks_live_and_pending_sessions_without_discovery() {
         app.session.metadata_mut("live").unwrap().disconnected = true;
         assert!(app.serial_ports_in_use().is_empty());
     });
+}
+
+#[test]
+fn et_auxiliary_candidates_and_metadata_follow_terminal_lifetime() {
+    let root = TestConfigDir::new("nyaterm-et-auxiliary-state");
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut sessions = session_state(&cx, root.path());
+    let mut metadata = session_metadata("ET", Some("et-ssh"));
+    let mut config = nyaterm_transport::et::EtSessionConfig::default();
+    config.ssh.name = "ET".into();
+    config.ssh.encoding = "GBK".into();
+    metadata.launch_config = SessionLaunchConfig::Et(Box::new(config));
+    let saved: nyaterm_core::SavedConnection =
+        serde_json::from_value(serde_json::json!({"name":"ET","type":"et","host":"host"})).unwrap();
+    assert!(metadata.launch_config.matches_saved_protocol(&saved.config));
+    assert_eq!(metadata.launch_config.encoding(), Some("GBK"));
+    sessions.register_session_metadata("et", metadata);
+    sessions.register_session_metadata("local", session_metadata("local", None));
+    assert_eq!(sessions.session_info("et").unwrap().kind, SessionKind::Et);
+    assert_eq!(sessions.resilient_auxiliary_candidates(), ["et"]);
+    // Losing auxiliary SSH does not end the ET terminal or remove its retry candidate.
+    assert!(sessions.ssh_connection_for_session("et").is_none());
+    assert!(!sessions.metadata("et").unwrap().disconnected);
+    sessions.mark_session_disconnected("et");
+    assert!(sessions.resilient_auxiliary_candidates().is_empty());
+}
+
+#[test]
+fn deleted_automatic_history_is_not_restored_by_delayed_original_or_wrapper_reports() {
+    use super::command_history::{CommandHistoryLearning, CommandHistorySource};
+    let dir = TestConfigDir::new("nyaterm-automatic-history-delete");
+    let cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut sessions = session_state(&cx, dir.path());
+    sessions.record_automatic_command_history(
+        "session",
+        "execution",
+        "pwd",
+        "__DF_CMD_START_execution__",
+        CommandHistorySource::Ai,
+        false,
+    );
+    sessions.remove_command_from_all_history("pwd");
+    assert!(sessions.session_history_snapshot("session").is_empty());
+    assert_eq!(
+        sessions.take_recorded_command_submission("session", "pwd"),
+        Some(CommandHistoryLearning::Deleted)
+    );
+    assert_eq!(
+        sessions.take_recorded_command_submission("session", "__DF_CMD_START_execution__"),
+        Some(CommandHistoryLearning::Automatic)
+    );
 }

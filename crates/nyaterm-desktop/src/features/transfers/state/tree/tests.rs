@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 fn directory(name: &str, path: &str) -> SftpFileEntry {
     SftpFileEntry {
+        mtp_object: None,
         name: name.into(),
         path: path.into(),
         file_type: SftpFileType::Directory,
@@ -20,6 +21,7 @@ fn directory(name: &str, path: &str) -> SftpFileEntry {
 
 fn file(name: &str, path: &str) -> SftpFileEntry {
     SftpFileEntry {
+        mtp_object: None,
         name: name.into(),
         path: path.into(),
         file_type: SftpFileType::File,
@@ -56,6 +58,71 @@ fn cached_tree() -> TransferTreeState {
     tree.presentation(Some("a"), true);
     tree.select("a", "/shell/one".into(), false, false);
     tree
+}
+
+#[test]
+fn manual_expansions_fill_two_slots_and_leave_remaining_demand_queued() {
+    let mut tree = TransferTreeState::default();
+    let backend = FileBrowserBackendKind::Remote;
+    tree.seed(
+        "a",
+        backend,
+        RemoteFilePath::new("/"),
+        Arc::new(vec![
+            directory("one", "/one"),
+            directory("two", "/two"),
+            directory("three", "/three"),
+        ]),
+    );
+    tree.reveal("a", backend, RemoteFilePath::new("/"));
+    for path in ["/one", "/two", "/three"] {
+        tree.toggle("a", path, Some(true));
+    }
+    let first = tree.next_listing_path("a", None).unwrap();
+    let first_generation = tree.begin_request("a", backend, first.clone()).unwrap();
+    tree.track_listing(
+        "a".into(),
+        backend,
+        first.clone(),
+        first_generation,
+        "one".into(),
+    );
+    let second = tree.next_listing_path("a", None).unwrap();
+    assert_ne!(first, second);
+    let second_generation = tree.begin_request("a", backend, second.clone()).unwrap();
+    tree.track_listing("a".into(), backend, second, second_generation, "two".into());
+    assert!(tree.next_listing_path("a", None).is_none());
+    assert!(tree.finish_listing("one"));
+    assert!(tree.complete("a", &first, first_generation, Ok(Vec::new())));
+    assert_eq!(
+        tree.next_listing_path("a", None).unwrap().display_path,
+        "/three"
+    );
+}
+
+#[test]
+fn partial_tree_error_keeps_rows_but_never_marks_the_directory_cached() {
+    let mut tree = cached_tree();
+    let path = RemoteFilePath::new("/target");
+    tree.toggle("a", "/target", Some(true));
+    let generation = tree
+        .begin_request("a", FileBrowserBackendKind::Remote, path.clone())
+        .unwrap();
+    tree.sessions
+        .get_mut("a")
+        .unwrap()
+        .nodes
+        .get_mut("/target")
+        .unwrap()
+        .preview = Some(Arc::new(vec![file("partial", "/target/partial")]));
+    assert!(tree.complete("a", &path, generation, Err("interrupted".into())));
+    assert!(tree.sessions["a"].nodes["/target"].entries.is_none());
+    assert!(
+        tree.presentation(Some("a"), true)
+            .rows
+            .iter()
+            .any(|row| row.key == "/target/partial")
+    );
 }
 
 #[test]
@@ -225,7 +292,7 @@ fn repeated_deep_reveals_submit_one_listing_and_keep_only_latest_ancestor_demand
 }
 
 #[test]
-fn cancelled_listing_keeps_its_slot_until_completion_and_rejects_old_results() {
+fn cancelled_listing_keeps_its_slot_but_allows_the_second_slot_to_progress() {
     let mut tree = cached_tree();
     let backend = FileBrowserBackendKind::Remote;
     let target = RemoteFilePath::new("/target");
@@ -240,7 +307,10 @@ fn cancelled_listing_keeps_its_slot_until_completion_and_rejects_old_results() {
     );
     tree.reveal("a", backend, RemoteFilePath::new("/other/child"));
     assert!(tree.sessions["a"].nodes["/target"].pending.is_none());
-    assert!(tree.next_listing_path("a", None).is_none());
+    assert_eq!(
+        tree.next_listing_path("a", None).unwrap().display_path,
+        "/other"
+    );
     assert!(!tree.finish_listing("unrelated"));
     assert!(tree.finish_listing("old"));
     assert!(!tree.complete("a", &target, generation, Ok(vec![])));

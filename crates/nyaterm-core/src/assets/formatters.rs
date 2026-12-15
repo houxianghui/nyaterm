@@ -212,7 +212,8 @@ pub fn format_asset_address(connection: &SavedConnection, labels: &AssetDisplayL
                 port
             }
         }
-        ConnectionType::Mosh { host, .. }
+        ConnectionType::Et { host, .. }
+        | ConnectionType::Mosh { host, .. }
         | ConnectionType::Ssh { host, .. }
         | ConnectionType::Telnet { host, .. }
         | ConnectionType::Rdp { host, .. }
@@ -223,6 +224,13 @@ pub fn format_asset_address(connection: &SavedConnection, labels: &AssetDisplayL
                 labels.not_applicable.clone()
             } else {
                 host
+            }
+        }
+        ConnectionType::Browser { url, .. } => {
+            let url = text(url);
+            match crate::browser::browser_url_host(&url) {
+                Some(host) => host.to_string(),
+                None => labels.not_applicable.clone(),
             }
         }
     }
@@ -360,7 +368,8 @@ fn connection_address_fields(connection: &SavedConnection) -> (String, String, S
                 .unwrap_or_default(),
         ),
         ConnectionType::Adb { device, .. } => (device.serial(), String::new(), String::new()),
-        ConnectionType::Mosh { host, username, .. }
+        ConnectionType::Et { host, username, .. }
+        | ConnectionType::Mosh { host, username, .. }
         | ConnectionType::Ssh { host, username, .. } => {
             (host.clone(), username.clone(), String::new())
         }
@@ -376,6 +385,16 @@ fn connection_address_fields(connection: &SavedConnection) -> (String, String, S
         }
         ConnectionType::Serial { port_name, .. } => {
             (String::new(), String::new(), port_name.clone())
+        }
+        ConnectionType::Browser { url, username, .. } => {
+            let url = text(url);
+            (
+                crate::browser::browser_url_host(&url)
+                    .unwrap_or_default()
+                    .to_owned(),
+                username.clone(),
+                String::new(),
+            )
         }
         ConnectionType::LocalTerminal { .. } => (String::new(), String::new(), String::new()),
     }

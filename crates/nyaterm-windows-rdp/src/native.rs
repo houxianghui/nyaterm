@@ -64,7 +64,15 @@ struct Config {
     certificate_policy: u32,
     /// Non-zero suppresses every optional system dialog.
     unattended: u32,
+    /// `KeepAliveInterval` in milliseconds. A sleeping network path can leave
+    /// the ActiveX transport half-open without a disconnect event, so the
+    /// control must probe it periodically.
+    keepalive_ms: u32,
 }
+
+/// The system control pings the server every minute; two missed intervals are
+/// enough to declare a dead transport without generating needless traffic.
+const NATIVE_RDP_KEEPALIVE_MS: u32 = 60_000;
 
 /// Map the editor's certificate policy to Agent's `AuthenticationLevel`.
 ///
@@ -148,6 +156,7 @@ unsafe extern "C" {
     fn nya_rdp_viewport(owner: *mut c_void, rect: *const Viewport, visible: u32) -> i32;
     fn nya_rdp_reparent(owner: *mut c_void, parent: usize) -> i32;
     fn nya_rdp_resize(owner: *mut c_void, width: u32, height: u32, scale: u32) -> i32;
+    fn nya_rdp_reconnect(owner: *mut c_void, width: u32, height: u32) -> i32;
     fn nya_rdp_smart_sizing(owner: *mut c_void, enabled: u32) -> i32;
     fn nya_rdp_focus(owner: *mut c_void, child: u32) -> i32;
     fn nya_rdp_poll(owner: *mut c_void, event: *mut Event) -> i32;
@@ -272,7 +281,7 @@ impl NativeRdpHost {
         let audio_mode = mstsc_audio_mode(redirection.audio);
         let ffi = Config {
             size: size_of::<Config>() as u32,
-            version: 4,
+            version: 5,
             parent,
             generation,
             server: Text::new(&server),
@@ -299,6 +308,7 @@ impl NativeRdpHost {
             performance: performance_flags(&config.display),
             certificate_policy: mstsc_authentication_level(config.certificate_policy),
             unattended: unattended.into(),
+            keepalive_ms: NATIVE_RDP_KEEPALIVE_MS,
         };
         let mut owner = std::ptr::null_mut();
         let mut stage = 0;
@@ -340,6 +350,7 @@ impl NativeRdpHost {
             123 => "MaxReconnectAttempts",
             124 => "PerformanceFlags",
             125 => "SmartSizing",
+            126 => "KeepAliveInterval",
             130 => "SecuredSettings3",
             131 => "KeyboardHookMode",
             132 => "AudioRedirectionMode",
@@ -400,6 +411,16 @@ impl NativeRdpHost {
         tracing::trace!(target: "nyaterm_windows_rdp::presentation", width, height, scale, "updating remote display");
         result("resize", unsafe {
             nya_rdp_resize(self.owner.as_ptr(), width, height, scale)
+        })
+    }
+
+    /// Reconnects the active session at the requested desktop size via the
+    /// control's own auto-reconnect path. Used when the fast display-update
+    /// path is rejected by the remote; the reconnect events flow through the
+    /// regular lifecycle.
+    pub fn reconnect(&mut self, width: u32, height: u32) -> Result<(), NativeRdpError> {
+        result("reconnect", unsafe {
+            nya_rdp_reconnect(self.owner.as_ptr(), width, height)
         })
     }
 

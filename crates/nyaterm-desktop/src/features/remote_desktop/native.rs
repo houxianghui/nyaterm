@@ -31,7 +31,7 @@ impl NyaTermApp {
             .remote_desktop
             .sessions
             .get(&session_id)
-            .is_some_and(|session| session.state == RemoteDesktopViewState::Connecting);
+            .is_some_and(native_connecting_overlay_visible);
         let mut view = div().size_full().relative().bg(rgb(0x101010)).child(
             canvas(
                 move |bounds, window, cx| {
@@ -101,8 +101,9 @@ impl NyaTermApp {
                 native.set_local_input(overlay.obscured, overlay.restore_focus);
                 session.native_rdp = Some(native);
                 session.state = RemoteDesktopViewState::Connecting;
+                session.native_surface_ready = false;
                 session.error = None;
-                self.ensure_remote_desktop_periodic_clock(cx);
+                self.ensure_presentation_clock(cx);
             }
             Err(message) => {
                 session.state = RemoteDesktopViewState::Failed;
@@ -151,28 +152,13 @@ impl NyaTermApp {
             .collect()
     }
 
-    pub(super) fn drive_native_rdp_sessions(
+    /// Shared native-window scope policy; performs no ActiveX operation.
+    pub(in crate::features) fn sync_native_child_surface_scope(
         &mut self,
         window: &mut gpui::Window,
-        visible_tab_roots: &HashSet<String>,
-        obscured: bool,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> bool {
-        if self.remote_desktop.native_shutting_down {
-            return false;
-        }
-        // ActiveX fullscreen is the main window's native fullscreen mode, so
-        // native child presentation is always driven from that window.
-        // Any other window lacks `native_child_surfaces`, and failing to enable
-        // overlays there would fail every native session.
-        if self
-            .shell
-            .main_window()
-            .is_some_and(|main| gpui::AnyWindowHandle::from(main) != window.window_handle())
-        {
-            return false;
-        }
-        let needs_native = self.remote_desktop.native_presentation_needed();
+        let needs_native = self.native_surface_needed();
         if needs_native {
             if let Err(error) = nyaterm_ui::enable_native_child_overlays(window) {
                 for session in self.remote_desktop.sessions.values_mut() {
@@ -200,6 +186,33 @@ impl NyaTermApp {
             // drops the popup and the hook and restores ordinary GPUI
             // composition for the next session.
             let _ = window.set_native_child_surface_mode(false);
+        }
+        false
+    }
+
+    pub(super) fn drive_native_rdp_sessions(
+        &mut self,
+        window: &mut gpui::Window,
+        visible_tab_roots: &HashSet<String>,
+        obscured: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.remote_desktop.native_shutting_down {
+            return false;
+        }
+        // ActiveX fullscreen is the main window's native fullscreen mode, so
+        // native child presentation is always driven from that window.
+        // Any other window lacks `native_child_surfaces`, and failing to enable
+        // overlays there would fail every native session.
+        if self
+            .shell
+            .main_window()
+            .is_some_and(|main| gpui::AnyWindowHandle::from(main) != window.window_handle())
+        {
+            return false;
+        }
+        if self.sync_native_child_surface_scope(window, cx) {
+            return true;
         }
         let visible: HashSet<String> = self
             .remote_desktop
@@ -255,6 +268,7 @@ impl NyaTermApp {
         let active_session = self.session.active_id().map(str::to_string);
         let mut display_warning = None;
         let mut fullscreen_toggles = Vec::new();
+        let mut reconnect_requests = Vec::new();
         for (id, session) in &mut self.remote_desktop.sessions {
             let Some(native) = session.native_rdp.as_mut() else {
                 continue;
@@ -275,12 +289,28 @@ impl NyaTermApp {
             native.set_local_input(obscured, active_session.as_deref() == Some(id.as_str()));
             let events: Vec<_> = std::iter::from_fn(|| native.poll_connection()).collect();
             for event in events {
+                // A transport loss is retryable; a server-side session end is
+                // deliberately not, so two clients do not chase each other.
+                let retry_error = match &event {
+                    NativeRdpConnectionEvent::Disconnected(info) => {
+                        let kind = native_disconnect_error_kind(info);
+                        retryable_native_error_kind(kind)
+                            .then(|| RdpError::new(kind, native_disconnect_message(info)))
+                    }
+                    NativeRdpConnectionEvent::Failed(error) => {
+                        retryable_native_error_kind(error.kind).then(|| error.clone())
+                    }
+                    _ => None,
+                };
                 if matches!(event, NativeRdpConnectionEvent::ToggleFullscreen)
                     && active_session.as_deref() == Some(id.as_str())
                 {
                     fullscreen_toggles.push(id.clone());
                 } else {
                     apply_native_connection_event(session, event);
+                    if let Some(error) = retry_error {
+                        reconnect_requests.push((id.clone(), error));
+                    }
                 }
                 dirty = true;
             }
@@ -299,8 +329,34 @@ impl NyaTermApp {
             self.shell.set_status(message);
             dirty = true;
         }
+        for (id, error) in reconnect_requests {
+            dirty |= self.schedule_rdp_reconnect(&id, &error);
+        }
         dirty
     }
+}
+
+/// Retry only documented transport failures. Server session termination,
+/// administrative policy, logoff and unknown reasons must not reopen a session.
+fn native_disconnect_error_kind(info: &NativeRdpDisconnectInfo) -> RdpErrorKind {
+    match info.extended_reason {
+        Some(3 | 4) => RdpErrorKind::Timeout,
+        Some(0) | None => match info.basic_reason {
+            Some(260 | 264 | 516 | 520 | 772 | 776 | 1288) => RdpErrorKind::Transport,
+            _ => RdpErrorKind::Session,
+        },
+        Some(_) => RdpErrorKind::Session,
+    }
+}
+
+fn retryable_native_error_kind(kind: RdpErrorKind) -> bool {
+    matches!(
+        kind,
+        RdpErrorKind::Timeout
+            | RdpErrorKind::ConnectionRefused
+            | RdpErrorKind::Tls
+            | RdpErrorKind::Transport
+    )
 }
 
 // Shared by the native event drain and restore/lifecycle regression tests.
@@ -308,22 +364,46 @@ pub(super) fn apply_native_connection_event(
     session: &mut RemoteDesktopSessionState,
     event: NativeRdpConnectionEvent,
 ) {
+    // Any control event is evidence the post-wake probe is unnecessary.
+    session.resume_probe_at = None;
     match event {
+        // Surface readiness hides the overlay before authentication completes.
+        NativeRdpConnectionEvent::SurfaceReady => {
+            session.native_surface_ready = true;
+        }
+        NativeRdpConnectionEvent::SurfaceUsable => {
+            if matches!(
+                session.state,
+                RemoteDesktopViewState::Connecting | RemoteDesktopViewState::Reconnecting
+            ) {
+                session.state = RemoteDesktopViewState::Connected;
+                session.native_surface_ready = true;
+            }
+        }
         NativeRdpConnectionEvent::Connected => {
             session.state = RemoteDesktopViewState::Connected;
+            session.native_surface_ready = true;
             session.error = None;
         }
         NativeRdpConnectionEvent::Reconnecting => {
             session.state = RemoteDesktopViewState::Reconnecting;
+            session.native_surface_ready = false;
         }
         NativeRdpConnectionEvent::Disconnected(info) => {
             session.state = RemoteDesktopViewState::Failed;
-            session.error =
-                Some(RdpError::new(RdpErrorKind::Session, native_disconnect_message(&info)).into());
+            session.error = Some(
+                RdpError::new(
+                    native_disconnect_error_kind(&info),
+                    native_disconnect_message(&info),
+                )
+                .into(),
+            );
+            session.native_surface_ready = false;
         }
         NativeRdpConnectionEvent::Failed(error) => {
             session.state = RemoteDesktopViewState::Failed;
             session.error = Some(error.into());
+            session.native_surface_ready = false;
         }
         // Handled by the event drain, which owns the window and fullscreen
         // state. Reaching this helper is harmless.
@@ -340,6 +420,13 @@ pub(super) fn apply_native_connection_event(
 pub(in crate::features) struct NativeRdpOverlayState {
     pub obscured: bool,
     pub restore_focus: bool,
+}
+
+/// The connecting overlay must only cover the surface before it is operable.
+/// Once `SurfaceReady` arrived, the remote desktop shows through even though
+/// OnLoginComplete may never arrive (xrdp logs on inside the remote session).
+fn native_connecting_overlay_visible(session: &RemoteDesktopSessionState) -> bool {
+    session.state == RemoteDesktopViewState::Connecting && !session.native_surface_ready
 }
 
 fn native_rdp_surface_visible(
@@ -421,5 +508,64 @@ mod tests {
             ..Default::default()
         };
         assert!(native_disconnect_message(&info).contains("taken over"));
+    }
+
+    #[test]
+    fn disconnect_reasons_separate_transport_loss_from_a_server_session_end() {
+        use nyaterm_remote_desktop::RdpErrorKind;
+        for (extended, expected) in [
+            (Some(3), RdpErrorKind::Timeout),
+            (Some(4), RdpErrorKind::Timeout),
+            (Some(5), RdpErrorKind::Session),
+            (Some(12), RdpErrorKind::Session),
+        ] {
+            let info = NativeRdpDisconnectInfo {
+                extended_reason: extended,
+                ..Default::default()
+            };
+            assert_eq!(super::native_disconnect_error_kind(&info), expected);
+        }
+        let takeover = NativeRdpDisconnectInfo {
+            basic_reason: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::native_disconnect_error_kind(&takeover),
+            RdpErrorKind::Session
+        );
+    }
+
+    #[test]
+    fn a_surface_ready_session_is_no_longer_covered_by_the_connecting_overlay() {
+        use super::{RemoteDesktopSessionState, native_connecting_overlay_visible};
+        let mut session = RemoteDesktopSessionState::default();
+        assert!(native_connecting_overlay_visible(&session));
+        super::apply_native_connection_event(
+            &mut session,
+            super::NativeRdpConnectionEvent::SurfaceReady,
+        );
+        assert!(!native_connecting_overlay_visible(&session));
+        assert_eq!(session.state, RemoteDesktopViewState::Connecting);
+    }
+
+    #[test]
+    fn controller_surface_usability_promotes_the_view_without_reviving_failed_sessions() {
+        use super::{
+            NativeRdpConnectionEvent, RemoteDesktopSessionState, apply_native_connection_event,
+        };
+        let mut session = RemoteDesktopSessionState::default();
+        apply_native_connection_event(&mut session, NativeRdpConnectionEvent::SurfaceReady);
+        assert_eq!(session.state, RemoteDesktopViewState::Connecting);
+        apply_native_connection_event(&mut session, NativeRdpConnectionEvent::SurfaceUsable);
+        assert_eq!(session.state, RemoteDesktopViewState::Connected);
+        apply_native_connection_event(&mut session, NativeRdpConnectionEvent::Connected);
+        assert_eq!(session.state, RemoteDesktopViewState::Connected);
+        apply_native_connection_event(
+            &mut session,
+            NativeRdpConnectionEvent::Disconnected(Default::default()),
+        );
+        apply_native_connection_event(&mut session, NativeRdpConnectionEvent::SurfaceUsable);
+        assert_eq!(session.state, RemoteDesktopViewState::Failed);
+        assert!(!session.native_surface_ready);
     }
 }

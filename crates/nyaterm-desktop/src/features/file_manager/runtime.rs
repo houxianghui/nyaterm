@@ -8,6 +8,7 @@ use crate::features::text_inputs::TextInputSetup;
 use crate::features::transfers::file_operations::{
     FileMutation, FileMutationIntent, FileTransferOperation,
 };
+use crate::features::view_widgets::dialogs::ConfirmationOptions;
 use gpui::{Context, Window, prelude::*};
 use nyaterm_files::file_browser::{FileBrowserBackendKind, FileBrowserService};
 use nyaterm_files::sftp::RemoteFilePath;
@@ -34,6 +35,7 @@ impl NyaTermApp {
         match endpoint {
             PaneEndpoint::Local => Ok(FileBrowserService::local()),
             PaneEndpoint::Adb(key) => self.android.file_service(key).map(FileBrowserService::Adb),
+            PaneEndpoint::Mtp(key) => self.mtp_file_service(key).map(FileBrowserService::Mtp),
             PaneEndpoint::Session(id) => self.file_browser_service_for_session(id),
             PaneEndpoint::OfflineConnection(_) => {
                 anyhow::bail!("reconnect the source before browsing files")
@@ -91,6 +93,21 @@ impl NyaTermApp {
                 return;
             }
         };
+        if matches!(service, FileBrowserService::Remote(_)) {
+            self.browse_file_manager_pane(
+                workspace,
+                super::browse_runtime::PaneBrowseRequest {
+                    pane: pane_id,
+                    endpoint,
+                    generation,
+                    path,
+                    baseline: snapshot,
+                },
+                service,
+                cx,
+            );
+            return;
+        }
         let task = self.blocking_jobs.submit_task("file-manager-list", {
             let path = path.clone();
             move |_| {
@@ -102,6 +119,12 @@ impl NyaTermApp {
                         &error,
                     );
                     let missing = error.chain().any(|cause| {
+                        if matches!(
+                            cause.downcast_ref::<nyaterm_android::mtp::ErrorCode>(),
+                            Some(nyaterm_android::mtp::ErrorCode::NotFound)
+                        ) {
+                            return true;
+                        }
                         matches!(
                             cause.downcast_ref::<nyaterm_android::error::AdbError>(),
                             Some(nyaterm_android::error::AdbError::FileMissing)
@@ -274,7 +297,11 @@ impl NyaTermApp {
         let Some(workspace) = self.file_manager.workspace(&manager_id) else {
             return;
         };
+        let endpoint = workspace.read(cx).pane(pane_id).endpoint.clone();
         let path = workspace.read(cx).pane(pane_id).path.clone();
+        self.transfer
+            .directory_browser
+            .invalidate_path(&endpoint, &path);
         if path.display_path.is_empty() {
             self.navigate_file_manager_home(manager_id, pane_id, cx);
         } else {
@@ -288,6 +315,9 @@ impl NyaTermApp {
         path: &RemoteFilePath,
         cx: &mut Context<Self>,
     ) {
+        self.transfer
+            .directory_browser
+            .invalidate_endpoint(endpoint);
         // A mutation can affect a completion's parent even when the pane is
         // currently displaying another directory. Invalidate editor caches too.
         for workspace in self.file_manager.all_workspaces() {
@@ -349,7 +379,7 @@ impl NyaTermApp {
                         .file_browser_backend_support_for_session(session)
                         == Some(nyaterm_files::file_browser::FileBrowserBackendKind::Local)
                 }
-                PaneEndpoint::Adb(key) => self
+                PaneEndpoint::Mtp(key) | PaneEndpoint::Adb(key) => self
                     .android_config_for_session(session)
                     .is_some_and(|config| config.device_key == *key),
                 PaneEndpoint::Session(id) => *session == id,
@@ -368,7 +398,7 @@ impl NyaTermApp {
                 self.session.active_file_browser_backend()
                     == Some(nyaterm_files::file_browser::FileBrowserBackendKind::Local)
             }
-            PaneEndpoint::Adb(key) => active
+            PaneEndpoint::Mtp(key) | PaneEndpoint::Adb(key) => active
                 .as_deref()
                 .and_then(|id| self.android_config_for_session(id))
                 .is_some_and(|config| config.device_key == *key),
@@ -441,7 +471,7 @@ impl NyaTermApp {
                 t!("fileExplorer.delete").to_string(),
                 t!("fileManager.deleteConfirm", count = count).to_string(),
                 t!("fileExplorer.delete").to_string(),
-                true,
+                ConfirmationOptions::default_action(true),
                 move |app, _, cx| {
                     for entry in &selection.entries {
                         app.submit_file_mutation(
@@ -562,6 +592,55 @@ impl NyaTermApp {
 }
 
 impl FileManagerWorkspace {
+    pub(super) fn can_send_to_peer(&self, pane: PaneId) -> bool {
+        let source = self.pane(pane);
+        let target = self.pane(pane.other());
+        if source.disconnected
+            || target.disconnected
+            || source.loading
+            || target.loading
+            || target.path.display_path.is_empty()
+            || matches!(source.endpoint, PaneEndpoint::OfflineConnection(_))
+            || matches!(target.endpoint, PaneEndpoint::OfflineConnection(_))
+        {
+            return false;
+        }
+        !matches!(
+            (&source.endpoint, &target.endpoint),
+            (PaneEndpoint::Mtp(_), _) | (_, PaneEndpoint::Mtp(_))
+        ) || matches!(
+            (&source.endpoint, &target.endpoint),
+            (PaneEndpoint::Mtp(_), PaneEndpoint::Local)
+                | (PaneEndpoint::Local, PaneEndpoint::Mtp(_))
+        )
+    }
+
+    pub(super) fn peer_transfer_intent(
+        &self,
+        pane: PaneId,
+        key: &str,
+    ) -> Option<crate::features::transfers::file_operations::FileTransferIntent> {
+        if !self.can_send_to_peer(pane) {
+            return None;
+        }
+        let source = self.pane(pane);
+        let target = self.pane(pane.other());
+        let entry = source
+            .entries
+            .iter()
+            .find(|entry| entry.matches_identity(key))?;
+        Some(
+            crate::features::transfers::file_operations::FileTransferIntent {
+                source: source.endpoint.clone(),
+                // Match context-menu and drag semantics without changing selection.
+                entries: source.drag_entries(entry),
+                target: target.endpoint.clone(),
+                target_directory: target.path.clone(),
+                operation: FileTransferOperation::Copy,
+            },
+        )
+    }
+
     pub(in crate::features) fn transfer_intent(
         &self,
         operation: FileTransferOperation,

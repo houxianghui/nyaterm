@@ -19,44 +19,7 @@ use nyaterm_ui::{
     NyaNumberInputState, NyaSelect, NyaSelectState, radius_sm,
 };
 
-pub(in crate::features) use crate::features::connections::state::list_model::{
-    ConnectionListRow, ConnectionSectionHeader,
-};
-
-pub(in crate::features) use nyaterm_connections_gpui::forms::connection_tree_indent_px;
-
-#[derive(Clone)]
-pub(in crate::features) struct ConnectionEditorChoice {
-    pub value: Option<String>,
-    pub label: String,
-    pub search_text: Option<String>,
-    pub subtitle: Option<String>,
-    pub selected: bool,
-    pub disabled: bool,
-}
-
-impl ConnectionEditorChoice {
-    pub(super) fn new(value: Option<String>, label: impl Into<String>, selected: bool) -> Self {
-        Self {
-            value,
-            label: label.into(),
-            search_text: None,
-            subtitle: None,
-            selected,
-            disabled: false,
-        }
-    }
-
-    pub(super) fn search_text(mut self, search_text: impl Into<String>) -> Self {
-        self.search_text = Some(search_text.into());
-        self
-    }
-
-    pub(super) fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
-        self.subtitle = Some(subtitle.into());
-        self
-    }
-}
+pub(in crate::features) use nyaterm_connections_gpui::editor_options::ConnectionEditorChoice;
 
 pub(in crate::features) struct ConnectionEditorRenderContext<'a, 'cx> {
     pub palette: crate::theme::ThemePalette,
@@ -182,7 +145,18 @@ pub(in crate::features) fn editor_field(
     fields: &ConnectionEditorFields,
     cx: &Context<NyaTermApp>,
 ) -> impl IntoElement {
-    let label = label.into();
+    editor_field_body(palette, label.into(), field, fields, cx)
+}
+
+// Share the visual tree and unwind paths across input types.
+#[inline(never)]
+fn editor_field_body(
+    palette: crate::theme::ThemePalette,
+    label: FieldLabel,
+    field: ConnectionEditorField,
+    fields: &ConnectionEditorFields,
+    cx: &Context<NyaTermApp>,
+) -> impl IntoElement {
     div()
         .id(SharedString::from(format!(
             "connection-editor-field-{field:?}"
@@ -363,7 +337,18 @@ pub(in crate::features) fn editor_stepper_field(
     fields: &ConnectionEditorFields,
     _cx: &App,
 ) -> impl IntoElement {
-    let label = label.into();
+    editor_stepper_field_body(palette, label.into(), field, fields, _cx)
+}
+
+// Share the visual tree and unwind paths across input types.
+#[inline(never)]
+fn editor_stepper_field_body(
+    palette: crate::theme::ThemePalette,
+    label: FieldLabel,
+    field: ConnectionEditorField,
+    fields: &ConnectionEditorFields,
+    _cx: &App,
+) -> impl IntoElement {
     let entity = fields.get_number(&field);
     div()
         .id(SharedString::from(format!(
@@ -406,14 +391,3 @@ pub(in crate::features) fn editor_stepper_field(
             )
         })
 }
-
-pub(in crate::features) use nyaterm_connections_gpui::forms::icon_action_button;
-
-/// [`icon_action_button`] with the two knobs the sort control needs: a tint that
-/// marks the button as active, and a vertical flip that turns an ascending glyph
-/// into a descending one.
-pub(in crate::features) use nyaterm_connections_gpui::forms::icon_action_button_styled;
-
-pub(super) use nyaterm_connections_gpui::details::{
-    ConnectionDetailRow, connection_detail_rows, connection_share_text,
-};

@@ -8,9 +8,9 @@ use tokio::sync::oneshot;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-trait RouteStream: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait RouteStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> RouteStream for T {}
-type Stream = Box<dyn RouteStream>;
+pub(crate) type Stream = Box<dyn RouteStream>;
 type ReadySender = oneshot::Sender<Result<(), RouteConnectError>>;
 
 #[derive(Clone)]
@@ -78,11 +78,17 @@ impl NetworkRoute {
         let mut config = self.config.clone();
         config.host = host;
         config.port = port;
-        Self::spawn(config, ConnectionAttempt::default(), None, connect_hosts)
+        Self::spawn(
+            config,
+            ConnectionAttempt::default(),
+            None,
+            connect_hosts,
+            None,
+        )
     }
 
     pub fn start(config: NetworkRouteConfig) -> anyhow::Result<Arc<Self>> {
-        Self::spawn(config, ConnectionAttempt::default(), None, Vec::new())
+        Self::spawn(config, ConnectionAttempt::default(), None, Vec::new(), None)
     }
 
     /// Like [`Self::start`], but proxy or jump establishment observes the
@@ -91,7 +97,7 @@ impl NetworkRoute {
         config: NetworkRouteConfig,
         attempt: ConnectionAttempt,
     ) -> anyhow::Result<Arc<Self>> {
-        Self::spawn(config, attempt, None, Vec::new())
+        Self::spawn(config, attempt, None, Vec::new(), None)
     }
 
     /// Establish one authenticated relay AND its remote stream before handing
@@ -100,11 +106,18 @@ impl NetworkRoute {
     pub(crate) fn connect_with_attempt(
         config: NetworkRouteConfig,
         attempt: ConnectionAttempt,
+        tcp_keepalive: Option<Duration>,
     ) -> Result<(std::net::TcpStream, Arc<Self>), RouteConnectError> {
         attempt.check().map_err(|_| RouteConnectError::Cancelled)?;
         let (ready, result) = oneshot::channel();
-        let route = Self::spawn(config, attempt.clone(), Some(ready), Vec::new())
-            .map_err(RouteConnectError::Establish)?;
+        let route = Self::spawn(
+            config,
+            attempt.clone(),
+            Some(ready),
+            Vec::new(),
+            tcp_keepalive,
+        )
+        .map_err(RouteConnectError::Establish)?;
         let connect = || -> Result<_, RouteConnectError> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -163,6 +176,7 @@ impl NetworkRoute {
         cancel: ConnectionAttempt,
         ready: Option<ReadySender>,
         connect_hosts: Vec<String>,
+        tcp_keepalive: Option<Duration>,
     ) -> anyhow::Result<Arc<Self>> {
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -203,7 +217,15 @@ impl NetworkRoute {
                             // A terminal owns exactly one route. Closing the listener
                             // also prevents reconnects from reusing a stale relay.
                             drop(listener);
-                            forward(local, config, stop, Some(ready), connect_hosts).await;
+                            forward(
+                                local,
+                                config,
+                                stop,
+                                Some(ready),
+                                connect_hosts,
+                                tcp_keepalive,
+                            )
+                            .await;
                             return;
                         }
                     }
@@ -223,7 +245,8 @@ impl NetworkRoute {
                         let stop = stop.clone();
                         tasks.spawn(async move {
                             if authenticate(&mut local, &token, &stop).await {
-                                forward(local, config, stop, None, connect_hosts).await;
+                                forward(local, config, stop, None, connect_hosts, tcp_keepalive)
+                                    .await;
                             }
                         });
                     }
@@ -269,11 +292,16 @@ async fn forward(
     stop: ConnectionAttempt,
     ready: Option<ReadySender>,
     connect_hosts: Vec<String>,
+    tcp_keepalive: Option<Duration>,
 ) {
     // Preserve interactive terminal latency across the extra loopback hop.
     let _ = local.set_nodelay(true);
     let opened = stop
-        .until_cancelled(open_routed_destination(config, connect_hosts))
+        .until_cancelled(open_routed_destination(
+            config,
+            connect_hosts,
+            tcp_keepalive,
+        ))
         .await;
     let (mut remote, owners) = match opened {
         Ok(Ok(stream)) => stream,
@@ -305,15 +333,16 @@ async fn forward(
 async fn open_routed_destination(
     config: NetworkRouteConfig,
     connect_hosts: Vec<String>,
+    tcp_keepalive: Option<Duration>,
 ) -> anyhow::Result<(Stream, Option<crate::SshHandleChain>)> {
     if connect_hosts.is_empty() {
-        return open_stream(config).await;
+        return open_stream(config, tcp_keepalive).await;
     }
     let mut last_error = None;
     for host in connect_hosts {
         let mut candidate = config.clone();
         candidate.host = host;
-        match open_stream(candidate).await {
+        match open_stream(candidate, tcp_keepalive).await {
             Ok(stream) => return Ok(stream),
             Err(error) => last_error = Some(error),
         }
@@ -321,10 +350,20 @@ async fn open_routed_destination(
     Err(last_error.expect("nonempty dial address list"))
 }
 
-async fn open_stream(
+/// Opens one byte stream to `config.host:config.port` through the configured
+/// proxy or SSH jump chain.
+///
+/// Shared by the terminal routes and by the browser loopback relay: the relay
+/// supplies a different destination for every CONNECT request, but the upstream
+/// chain (SOCKS, HTTP, ProxyCommand or a jump host) is exactly the same one a
+/// terminal session uses.
+pub(crate) async fn open_stream(
     config: NetworkRouteConfig,
+    tcp_keepalive: Option<Duration>,
 ) -> anyhow::Result<(Stream, Option<crate::SshHandleChain>)> {
     if let Some(jump) = config.jump {
+        // SSH owns this route's keepalive. Its direct-tcpip channel has no local
+        // destination socket; never inject Telnet commands to emulate TCP probes.
         let (handle, jumps) = crate::open_authenticated_ssh_handle(&jump).await?;
         let channel = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -336,11 +375,17 @@ async fn open_stream(
     }
     let operation = async {
         if let Some(proxy) = config.proxy {
-            let address = format!("{}:{}", proxy.host, proxy.port);
+            let proxy_host = if proxy.host.contains(':') && !proxy.host.starts_with('[') {
+                format!("[{}]", proxy.host)
+            } else {
+                proxy.host.clone()
+            };
+            let address = format!("{proxy_host}:{}", proxy.port);
+            let credentials = proxy.username.as_deref().zip(proxy.password.as_deref());
             let stream: Stream = match proxy.protocol.as_str() {
-                "socks5" => {
-                    let stream = match (proxy.username.as_deref(), proxy.password.as_deref()) {
-                        (Some(username), Some(password)) => {
+                "socks5" | "socks5h" => {
+                    let stream = match credentials {
+                        Some((username, password)) => {
                             tokio_socks::tcp::Socks5Stream::connect_with_password(
                                 address.as_str(),
                                 (config.host.as_str(), config.port),
@@ -349,7 +394,7 @@ async fn open_stream(
                             )
                             .await?
                         }
-                        _ => {
+                        None => {
                             tokio_socks::tcp::Socks5Stream::connect(
                                 address.as_str(),
                                 (config.host.as_str(), config.port),
@@ -357,18 +402,50 @@ async fn open_stream(
                             .await?
                         }
                     };
-                    tcp_stream(stream.into_inner())
+                    tcp_stream(stream.into_inner(), tcp_keepalive)?
+                }
+                "socks4" | "socks4a" => {
+                    // SOCKS4 has no password; the username is the user-id field.
+                    let stream = match proxy.username.as_deref() {
+                        Some(user_id) => {
+                            tokio_socks::tcp::Socks4Stream::connect_with_userid(
+                                address.as_str(),
+                                (config.host.as_str(), config.port),
+                                user_id,
+                            )
+                            .await?
+                        }
+                        None => {
+                            tokio_socks::tcp::Socks4Stream::connect(
+                                address.as_str(),
+                                (config.host.as_str(), config.port),
+                            )
+                            .await?
+                        }
+                    };
+                    tcp_stream(stream.into_inner(), tcp_keepalive)?
                 }
                 "http" => {
                     let mut stream = tokio::net::TcpStream::connect(address).await?;
                     crate::http_proxy::connect(
                         &mut stream,
-                        &config.host,
+                        &connect_host(&config.host),
                         config.port,
-                        proxy.username.as_deref().zip(proxy.password.as_deref()),
+                        credentials,
                     )
                     .await?;
-                    tcp_stream(stream)
+                    tcp_stream(stream, tcp_keepalive)?
+                }
+                "https" => {
+                    let mut stream = tls_proxy_stream(&proxy.host, &address).await?;
+                    crate::http_proxy::connect(
+                        &mut stream,
+                        &connect_host(&config.host),
+                        config.port,
+                        credentials,
+                    )
+                    .await?;
+                    Box::new(stream)
                 }
                 "proxycommand" => Box::new(
                     crate::open_proxy_command_stream(
@@ -379,12 +456,15 @@ async fn open_stream(
                     )
                     .await?,
                 ),
-                _ => anyhow::bail!("unsupported proxy protocol"),
+                _ => anyhow::bail!("unsupported proxy protocol: {}", proxy.protocol),
             };
             return Ok((stream, None));
         }
         Ok((
-            tcp_stream(tokio::net::TcpStream::connect((config.host.as_str(), config.port)).await?),
+            tcp_stream(
+                tokio::net::TcpStream::connect((config.host.as_str(), config.port)).await?,
+                tcp_keepalive,
+            )?,
             None,
         ))
     };
@@ -393,9 +473,50 @@ async fn open_stream(
         .map_err(|_| anyhow::anyhow!("network route connection timed out"))?
 }
 
-fn tcp_stream(stream: tokio::net::TcpStream) -> Stream {
+/// An IPv6 destination has to stay bracketed in an HTTP `CONNECT` line, while
+/// the SOCKS/ProxyCommand/jump paths want the bare literal.
+fn connect_host(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// An `https` proxy is an HTTP CONNECT proxy behind TLS. The engine only ever
+/// sees the plain loopback relay, so the TLS handshake happens here with the
+/// system trust store, never with engine command-line switches.
+async fn tls_proxy_stream(
+    host: &str,
+    address: &str,
+) -> anyhow::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+    let stream = tokio::net::TcpStream::connect(address).await?;
     let _ = stream.set_nodelay(true);
-    Box::new(stream)
+    let mut roots = rustls::RootCertStore::empty();
+    let certs = rustls_native_certs::load_native_certs();
+    anyhow::ensure!(
+        !certs.certs.is_empty(),
+        "no system root certificates available"
+    );
+    for cert in certs.certs {
+        roots.add(cert)?;
+    }
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client));
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| anyhow::anyhow!("invalid HTTPS proxy host"))?;
+    Ok(connector.connect(server_name, stream).await?)
+}
+
+fn tcp_stream(
+    stream: tokio::net::TcpStream,
+    keepalive: Option<Duration>,
+) -> std::io::Result<Stream> {
+    crate::tcp_keepalive::configure(&socket2::SockRef::from(&stream), keepalive)?;
+    let _ = stream.set_nodelay(true);
+    Ok(Box::new(stream))
 }
 
 #[cfg(test)]

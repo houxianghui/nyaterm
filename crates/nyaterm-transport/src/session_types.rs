@@ -18,6 +18,7 @@ pub struct SessionInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionKind {
     Mosh,
+    Et,
     AdbShell,
     AdbFiles,
     AdbScreen,
@@ -140,6 +141,8 @@ pub struct SessionDrain {
 
 #[derive(Debug, Error)]
 pub enum SessionError {
+    #[error("ET: {0}")]
+    Et(String),
     #[error("Mosh: {0}")]
     Mosh(String),
     #[error("Android session failed: {0}")]
@@ -172,6 +175,8 @@ pub enum SessionError {
         addr: String,
         source: crate::network_route::RouteConnectError,
     },
+    #[error("failed to configure TCP keepalive: {0}")]
+    ConfigureTcpKeepalive(#[source] std::io::Error),
     #[error("failed to clone TCP stream for session {session_id}: {source}")]
     CloneTcp {
         session_id: String,

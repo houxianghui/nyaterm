@@ -1,6 +1,7 @@
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, IntoElement, Modifiers, Render, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, size,
+    AppContext as _, Context, Entity, FocusHandle, IntoElement, KeyUpEvent, Keystroke, Modifiers,
+    Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, div, point,
+    prelude::*, px, size,
 };
 use nyaterm_core::{AiExecutionProfile, test_support::TestTempDir};
 use nyaterm_transport::LocalSessionConfig;
@@ -230,6 +231,7 @@ fn repeated_open_and_close_reuse_one_window_and_restore_parent_focus(cx: &mut Te
 
 #[gpui::test]
 fn escape_dismisses_delete_confirmation_before_closing_groups_window(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
     let _cleanup = crate::test_support::TestAppCleanup::new(cx);
     let dir = TestTempDir::new("nyaterm-sync-groups-delete");
     let app = app_with_visible_local_session(cx, dir.path(), "session-0");
@@ -254,10 +256,11 @@ fn escape_dismisses_delete_confirmation_before_closing_groups_window(cx: &mut Te
         });
     });
     draw_dialog_with_focus(&mut visual);
-    // Confirm dialogs deliberately focus Cancel first; move to the danger
-    // action before using Enter, matching the keyboard path a user must take.
-    visual.update(|window, cx| window.focus_next(cx));
-    visual.simulate_keystrokes("enter");
+    // Confirmation prompts initially focus Cancel; Tab selects Delete.
+    visual.simulate_keystrokes("tab enter");
+    visual.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
     draw(&mut visual);
     assert!(app.read_with(cx, |app, _| app.sync_input.groups().is_empty()));
 }

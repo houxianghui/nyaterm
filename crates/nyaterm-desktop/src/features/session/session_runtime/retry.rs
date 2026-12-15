@@ -49,6 +49,7 @@ impl NyaTermApp {
             matches!(
                 (&connection.config, failed.pending.kind),
                 (ConnectionType::LocalTerminal { .. }, SessionKind::LocalPty)
+                    | (ConnectionType::Et { .. }, SessionKind::Et)
                     | (ConnectionType::Mosh { .. }, SessionKind::Mosh)
                     | (ConnectionType::Ssh { .. }, SessionKind::Ssh)
                     | (
@@ -90,6 +91,20 @@ impl NyaTermApp {
         };
         let mut pending = failed.pending;
         let launch_config = pending.launch_config.clone();
+        // A saved connection may have changed while the failed tab was open.
+        // Its old shell directory belongs only to the original remote endpoint.
+        if pending
+            .startup_command
+            .as_ref()
+            .is_some_and(crate::models::StartupCommandRequest::is_directory_inheritance)
+            && connection.as_ref().is_some_and(|connection| {
+                !launch_config
+                    .as_ref()
+                    .is_some_and(|config| config.same_saved_remote_endpoint(connection))
+            })
+        {
+            pending.startup_command = None;
+        }
         let connection_name = pending.connection_name.clone();
         let source_connection_id = pending.source_connection_id.clone();
         let profile = pending.ai_execution_profile;
@@ -164,6 +179,7 @@ impl NyaTermApp {
         let Some(request_id) = options.request_id.as_ref() else {
             return;
         };
+        self.complete_script_start(request_id, None, cx);
         if !self.session.start.request_can_start(options) {
             return;
         }

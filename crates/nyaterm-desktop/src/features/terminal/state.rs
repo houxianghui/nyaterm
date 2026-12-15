@@ -17,8 +17,10 @@ use nyaterm_ui::NyaDocumentEditorState;
 use super::assist_state::TerminalAssistState;
 use super::bell::TerminalBellState;
 use super::command_suggestions::paste::SuggestionPasteContext;
+use super::directory_inheritance::PendingDirectoryInheritance;
 use super::editing_state::TerminalEditingState;
 use super::ime_state::TerminalImeState;
+use super::input_checkpoint::HistoryPasteContext;
 use super::keyword_highlight_popup::KeywordHighlightPopupState;
 use super::terminal_surface::TerminalScrollbarDragState;
 use super::terminal_surface_entity::TerminalSurface;
@@ -114,9 +116,25 @@ pub(super) struct TerminalInputState {
     pub(super) ime: TerminalImeState,
     serial_reconnect_enters: HashMap<String, u64>,
     next_serial_reconnect_enter: u64,
+    directory_inheritance: PendingDirectoryInheritance,
 }
 
 impl TerminalFeatureState {
+    pub(in crate::features) fn observe_macro_output(
+        &self,
+        session: String,
+        condition: nyaterm_terminal_runtime::frame::OutputCondition,
+    ) -> nyaterm_terminal_runtime::frame::OutputSubscription {
+        self.view.frame_pipeline.observe_output(session, condition)
+    }
+
+    pub(in crate::features) fn macro_alternate_screen(&self, session: &str) -> bool {
+        self.view
+            .views
+            .get(session)
+            .is_some_and(|view| view.screen.alternate_screen())
+    }
+
     pub(in crate::features) fn begin_serial_reconnect_enter(&mut self, session_id: String) -> u64 {
         self.input.next_serial_reconnect_enter =
             self.input.next_serial_reconnect_enter.wrapping_add(1);
@@ -137,8 +155,25 @@ impl TerminalFeatureState {
         true
     }
 
-    pub(in crate::features) fn cancel_serial_reconnect_enter(&mut self, session_id: &str) {
+    pub(in crate::features) fn cancel_pending_automatic_input(&mut self, session_id: &str) {
         self.input.serial_reconnect_enters.remove(session_id);
+        self.input.directory_inheritance.cancel(session_id);
+    }
+
+    pub(in crate::features) fn begin_directory_inheritance(&mut self, session_id: String) -> u64 {
+        self.input.directory_inheritance.arm(session_id)
+    }
+
+    pub(in crate::features) fn take_directory_inheritance(
+        &mut self,
+        session_id: &str,
+        token: u64,
+    ) -> bool {
+        self.input.directory_inheritance.take(session_id, token)
+    }
+
+    pub(in crate::features) fn cancel_all_directory_inheritance(&mut self) {
+        self.input.directory_inheritance.clear();
     }
 
     pub(in crate::features) fn cancel_all_serial_reconnect_enters(&mut self) {
@@ -150,6 +185,7 @@ impl TerminalFeatureState {
 pub(super) struct TerminalPasteReviewState {
     pub(super) editor: Option<Entity<NyaDocumentEditorState>>,
     pub(super) suggestion: Option<SuggestionPasteReview>,
+    pub(super) history: Option<HistoryPasteContext>,
     _subscription: Option<Subscription>,
 }
 
@@ -505,6 +541,7 @@ impl TerminalFeatureState {
                 ime: TerminalImeState::default(),
                 serial_reconnect_enters: HashMap::new(),
                 next_serial_reconnect_enter: 0,
+                directory_inheritance: PendingDirectoryInheritance::default(),
             },
             paste: TerminalPasteReviewState::new(),
             assist: TerminalAssistState::new(),
@@ -797,6 +834,7 @@ impl TerminalPasteReviewState {
         Self {
             editor: None,
             suggestion: None,
+            history: None,
             _subscription: None,
         }
     }
@@ -814,6 +852,7 @@ impl TerminalPasteReviewState {
     pub(super) fn clear(&mut self) {
         self.editor = None;
         self.suggestion = None;
+        self.history = None;
         self._subscription = None;
     }
 
@@ -894,6 +933,7 @@ mod tests {
                         "https://example.com".into(),
                     ),
                     mac_format: None,
+                    mac_case: None,
                     is_default: true,
                 },
                 has_more_actions: false,

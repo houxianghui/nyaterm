@@ -54,6 +54,33 @@ fn transfer_state(cx: &TestAppContext) -> TransferFeatureState {
 }
 
 #[test]
+fn queue_id_index_survives_event_removal_restore_and_history_cleanup() {
+    let cx = TestAppContext::single();
+    let mut queue = transfer_queue(&cx);
+    for index in 0..100 {
+        queue.enqueue(transfer_job(
+            &format!("job-{index}"),
+            "session",
+            TransferJobStatus::Running,
+            true,
+        ));
+    }
+    let taken = queue.take_job("job-40").unwrap();
+    assert!(queue.job("job-40").is_none());
+    assert_eq!(queue.job("job-41").unwrap().id, "job-41");
+    queue.restore_job(taken);
+    assert_eq!(queue.job("job-40").unwrap().id, "job-40");
+    queue.remove_job("job-2");
+    queue.job_mut("job-99").unwrap().status = TransferJobStatus::Completed;
+    queue.clear_completed_jobs(Some("session"));
+    assert!(queue.job("job-99").is_none());
+    for (index, job) in queue.jobs.iter().enumerate() {
+        assert_eq!(queue.positions[&job.id], index);
+        assert_eq!(queue.job(&job.id).unwrap().id, job.id);
+    }
+}
+
+#[test]
 fn dropping_transfer_state_cancels_jobs_and_defers_joining_to_its_cleanup_owner() {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -257,6 +284,7 @@ fn each_browser_filter_input_invalidates_the_memo_and_nothing_else_does() {
 
 fn file_entry(path: &str) -> SftpFileEntry {
     SftpFileEntry {
+        mtp_object: None,
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         path: path.to_string(),
         file_type: SftpFileType::File,
@@ -548,6 +576,7 @@ fn browser_navigation_clears_the_rename_click_candidate() {
 
 fn file_properties(path: &str) -> SftpFileProperties {
     SftpFileProperties {
+        mtp_object: None,
         symlink_target: None,
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         path: path.to_string(),
@@ -1818,6 +1847,72 @@ fn transfer_queue_batches_are_scoped_to_the_visible_session() {
 }
 
 #[test]
+fn send_to_queue_controls_and_history_cleanup_work_from_the_target_session() {
+    let cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let mut queue = transfer_queue(&cx);
+    let mut send = transfer_job("send", "source", TransferJobStatus::Running, true);
+    send.kind = TransferJobKind::SendTo {
+        source_path: "/source/file".into(),
+        target_session_id: "target".into(),
+        target_path: "/target/file".into(),
+        target_parent_path: "/target".into(),
+    };
+    let control = send.control.as_ref().unwrap().clone();
+    queue.enqueue(send);
+    queue.enqueue(transfer_job(
+        "unrelated",
+        "source",
+        TransferJobStatus::Running,
+        true,
+    ));
+
+    assert_eq!(
+        queue
+            .selected_or_latest_visible_job_id(Some("target"))
+            .as_deref(),
+        Some("send")
+    );
+    assert!(!queue.can_delete_job("send", Some("target")));
+    assert_eq!(queue.pause_visible_jobs(Some("target")), 1);
+    assert!(control.is_paused());
+    assert_eq!(queue.job("send").unwrap().status, TransferJobStatus::Paused);
+    assert_eq!(queue.resume_visible_jobs(Some("source")), 1);
+    assert!(!control.is_paused());
+    assert_eq!(
+        queue.job("send").unwrap().status,
+        TransferJobStatus::Running
+    );
+    assert_eq!(queue.cancel_visible_jobs(Some("target")), 1);
+    assert!(control.is_cancelled());
+    assert_eq!(
+        queue.job("send").unwrap().status,
+        TransferJobStatus::Cancelling
+    );
+    assert_eq!(
+        queue.job("unrelated").unwrap().status,
+        TransferJobStatus::Running
+    );
+
+    for status in [TransferJobStatus::Completed, TransferJobStatus::Failed] {
+        queue.job_mut("send").unwrap().status = status;
+        assert!(queue.can_delete_job("send", Some("target")));
+        assert!(!queue.can_delete_job("send", Some("other")));
+        assert_eq!(queue.clear_stopped_jobs(Some("other")), 0);
+        if status == TransferJobStatus::Completed {
+            let completed = queue.job("send").unwrap().clone();
+            assert_eq!(queue.clear_completed_jobs(Some("target")), 1);
+            assert!(queue.job("send").is_none());
+            queue.enqueue(completed);
+        } else {
+            assert_eq!(queue.clear_stopped_jobs(Some("target")), 1);
+        }
+    }
+    assert_eq!(queue.jobs().len(), 1);
+    assert_eq!(queue.jobs()[0].id, "unrelated");
+}
+
+#[test]
 fn transfer_editor_ignores_stale_load_and_failure_generations() {
     let cx = TestAppContext::single();
     let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
@@ -2342,6 +2437,7 @@ fn file_operation_context_retains_both_sessions_and_migrates_retry_identity() {
     state.track_file_operation(
         "frozen".into(),
         FileOperationContext {
+            mtp_generation: None,
             source_label: "source".into(),
             target_label: "target".into(),
             request: FileOperationRequest::Transfer(FileTransferIntent {
@@ -2403,6 +2499,7 @@ fn metadata_file_operations_are_excluded_from_shared_pause() {
     state.track_file_operation(
         "metadata".into(),
         FileOperationContext {
+            mtp_generation: None,
             source_label: "source".into(),
             target_label: "source".into(),
             request: FileOperationRequest::Mutation(FileMutationIntent {

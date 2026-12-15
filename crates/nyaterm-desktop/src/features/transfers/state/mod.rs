@@ -54,6 +54,10 @@ struct TransferRetryContext {
 }
 
 pub(in crate::features) struct TransferFeatureState {
+    pub(in crate::features) directory_browser: super::directory_browser::DirectoryBrowser,
+    pub(in crate::features) directory_cancellations:
+        HashMap<String, tokio_util::sync::CancellationToken>,
+    pub(in crate::features) directory_pending_links: Arc<HashSet<String>>,
     pub(super) sudo_prompt: Option<super::privilege_runtime::FileSudoPrompt>,
     external_file_tasks: HashMap<String, std::sync::Arc<std::sync::atomic::AtomicUsize>>,
     file_operations: HashMap<String, super::file_operations::FileOperationContext>,
@@ -113,6 +117,7 @@ struct TransferQueueState {
     /// delivery from then on. `None` afterwards, so a second start is a no-op.
     rx: Option<UnboundedReceiver<TransferJobResult>>,
     jobs: Vec<TransferJobState>,
+    positions: HashMap<String, usize>,
     next_job_sequence: u64,
     selected_job_id: Option<String>,
     job_menu: Option<TransferJobMenuState>,
@@ -209,6 +214,7 @@ pub(super) struct TransferBrowserState {
     pub(super) selected_remote_paths: HashSet<String>,
     pub(super) drag_selection: Option<TransferBrowserDragSelectionState>,
     pub(super) pending_selection_click: Option<String>,
+    pub(super) deferred_navigation_selection: Option<(String, String, bool)>,
     pub(super) external_drop_hover: bool,
     pub(super) context_target: TransferBrowserContextTarget,
     pub(super) rename_click_candidate: Option<String>,
@@ -400,6 +406,9 @@ impl TransferFeatureState {
             worker_cleanup: BackgroundCleanup::new(background_executor),
             paths: TransferPathState::new(remote_path, local_path, duplicate_policy),
             browser_filter: BrowserFilterCache::default(),
+            directory_browser: super::directory_browser::DirectoryBrowser::default(),
+            directory_cancellations: HashMap::new(),
+            directory_pending_links: Arc::default(),
             temporary_browser_favorites: HashMap::new(),
             browser: TransferBrowserState {
                 path: ".".to_string(),
@@ -439,6 +448,7 @@ impl TransferFeatureState {
                 context_target: TransferBrowserContextTarget::default(),
                 rename_click_candidate: None,
                 pending_selection_click: None,
+                deferred_navigation_selection: None,
                 pending_rename: None,
                 pending_rename_token: 0,
                 favorites_menu: None,
@@ -1552,6 +1562,10 @@ impl TransferFeatureState {
         self.panel.height
     }
 
+    pub(in crate::features) fn restore_layout_panel_height(&mut self, height: f32) {
+        self.panel.height = height.clamp(60., 600.);
+    }
+
     pub(in crate::features) fn start_panel_height_resize(&mut self, start_y: Pixels) {
         self.panel.start_height_resize(start_y);
     }
@@ -1835,6 +1849,7 @@ impl TransferQueueState {
             tx,
             rx: Some(rx),
             jobs: Vec::new(),
+            positions: HashMap::new(),
             next_job_sequence: 0,
             selected_job_id: None,
             job_menu: None,
@@ -1851,11 +1866,16 @@ impl TransferQueueState {
     }
 
     fn job(&self, job_id: &str) -> Option<&TransferJobState> {
-        self.jobs.iter().find(|job| job.id == job_id)
+        self.positions
+            .get(job_id)
+            .and_then(|&index| self.jobs.get(index))
     }
 
     fn job_mut(&mut self, job_id: &str) -> Option<&mut TransferJobState> {
-        self.jobs.iter_mut().find(|job| job.id == job_id)
+        self.positions
+            .get(job_id)
+            .copied()
+            .and_then(|index| self.jobs.get_mut(index))
     }
 
     fn visit_jobs_mut(&mut self, visit: impl FnMut(&mut TransferJobState)) {
@@ -1863,7 +1883,17 @@ impl TransferQueueState {
     }
 
     fn enqueue(&mut self, job: TransferJobState) {
+        self.positions.insert(job.id.clone(), self.jobs.len());
         self.jobs.push(job);
+    }
+
+    fn rebuild_positions(&mut self) {
+        self.positions = self
+            .jobs
+            .iter()
+            .enumerate()
+            .map(|(index, job)| (job.id.clone(), index))
+            .collect();
     }
 
     fn event_sender(&self) -> UnboundedSender<TransferJobResult> {
@@ -1879,19 +1909,23 @@ impl TransferQueueState {
         self.jobs.retain(|job| job.id != job_id);
         let removed = self.jobs.len() != before;
         if removed {
+            self.rebuild_positions();
             self.clear_job_interaction(job_id);
         }
         removed
     }
 
     fn take_job(&mut self, job_id: &str) -> Option<(usize, TransferJobState)> {
-        let index = self.jobs.iter().position(|job| job.id == job_id)?;
-        Some((index, self.jobs.remove(index)))
+        let index = *self.positions.get(job_id)?;
+        let job = self.jobs.remove(index);
+        self.rebuild_positions();
+        Some((index, job))
     }
 
     fn restore_job(&mut self, queued: (usize, TransferJobState)) {
         let (index, job) = queued;
         self.jobs.insert(index.min(self.jobs.len()), job);
+        self.rebuild_positions();
     }
 
     fn next_job_id(&mut self, prefix: &str) -> String {
@@ -2071,6 +2105,7 @@ impl TransferQueueState {
             !job.is_visible_for_session(session_id) || job.status != TransferJobStatus::Completed
         });
         let removed = before.saturating_sub(self.jobs.len());
+        self.rebuild_positions();
         self.prune_missing_interaction();
         removed
     }
@@ -2088,6 +2123,7 @@ impl TransferQueueState {
                 )
         });
         let removed = before.saturating_sub(self.jobs.len());
+        self.rebuild_positions();
         self.prune_missing_interaction();
         removed
     }

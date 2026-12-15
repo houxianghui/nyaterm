@@ -15,7 +15,7 @@ use rust_i18n::t;
 use crate::features::NyaTermApp;
 use crate::features::view_widgets::{
     ChildWindowChrome, ChildWindowCloseHandler, ChildWindowSpec, child_window_header,
-    child_window_options, child_window_root, focus_child_window_shell_if_idle, open_child_window,
+    child_window_options, child_window_root, focus_child_window_shell_if_idle,
 };
 
 pub(in crate::features) struct AssetBatchEditWindow {
@@ -181,7 +181,12 @@ fn open_asset_batch_edit_window_now_from_app(app: Entity<NyaTermApp>, cx: &mut A
     let close_app = app.clone();
     let view_app = app.clone();
     let result: anyhow::Result<NyaWindowHandle> =
-        open_child_window(options, cx, move |window, cx| {
+        cx.open_window_sync(options, move |window, cx| {
+            #[cfg(target_os = "windows")]
+            crate::platform::apply_rounded_window_corners(window);
+            if let Some(parent) = parent {
+                nyaterm_ui::sizing::inherit_window_metrics(parent.into(), window, cx);
+            }
             window.on_window_should_close(cx, move |_, cx| {
                 close_app.update(cx, |app, cx| {
                     if app
@@ -244,7 +249,7 @@ mod native_probe {
                 app.connection_state.replace_loaded(connections, Vec::new());
                 app.set_asset_batch_scope(None, cx);
                 app.start_workspace.asset_batch_mut().set_value(BatchFieldKey::Description, "Synthetic description".into());
-                if let Some(input) = app.existing_text_input(BatchFieldKey::Description.text_input_id()) {
+                if let Some(input) = app.existing_text_input(crate::features::assets::batch_edit::field_policy::batch_field_text_input_id(BatchFieldKey::Description)) {
                     input.update(cx, |input, cx| input.set_content_silent("Synthetic description", cx));
                 }
                 app.start_workspace.asset_batch_mut().toggle_summary();
@@ -259,7 +264,7 @@ mod native_probe {
                             app.settings.replace_summary(summary);
                         });
                         let app = app.clone();
-                        cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))), show: true, focus: false, ..Default::default() }, move |window, cx| {
+                        cx.open_window_sync(WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))), show: true, focus: false, ..Default::default() }, move |window, cx| {
                             let editor = cx.new(|cx| AssetBatchEditWindow::new(app, ChildWindowSpec::modal_editor("Fixture".into(), width, height).chrome(), cx));
                             cx.new(|cx| nyaterm_ui::nya_root(editor, window, cx))
                         }).unwrap()

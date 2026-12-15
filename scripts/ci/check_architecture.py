@@ -96,9 +96,10 @@ def dependency_errors() -> list[str]:
         "nyaterm-core",
         "nyaterm-i18n",
         "nyaterm-completion-runtime",
+        "nyaterm-automation-runtime",
         "nyaterm-android",
         "nyaterm-x11",
-        "nyaterm-mosh",
+        "nyaterm-mosh", "nyaterm-et",
         "nyaterm-transport",
         "nyaterm-files",
         "nyaterm-recording",
@@ -124,11 +125,14 @@ def dependency_errors() -> list[str]:
     workspace_dependencies = workspace["workspace"]["dependencies"]
     for crate, forbidden in (
         ("nyaterm-mosh", set()),
+        ("nyaterm-et", set()),
         ("nyaterm-executor", set()),
         ("nyaterm-i18n", set()),
         ("nyaterm-completion-runtime", set()),
+        ("nyaterm-automation-runtime", set()),
         ("nyaterm-android", set()),
         ("nyaterm-x11", set()),
+        ("nyaterm-browser", set()),
         ("nyaterm-ai-client", set()),
         ("nyaterm-agent-client", set()),
         ("nyaterm-mcp-host", set()),
@@ -138,7 +142,7 @@ def dependency_errors() -> list[str]:
         ("nyaterm-translation-client", set()),
         ("nyaterm-terminal-runtime", set()),
         ("nyaterm-terminal", {"nyaterm-terminal-runtime"}),
-        ("nyaterm-core", {"nyaterm-completion-runtime", "nyaterm-terminal-runtime", "nyaterm-sync", "nyaterm-store", "nyaterm-desktop", "nyaterm-files", "nyaterm-recording", "nyaterm-remote-ops", "nyaterm-transport"}),
+        ("nyaterm-core", {"nyaterm-completion-runtime", "nyaterm-automation-runtime", "nyaterm-terminal-runtime", "nyaterm-sync", "nyaterm-store", "nyaterm-desktop", "nyaterm-files", "nyaterm-recording", "nyaterm-remote-ops", "nyaterm-transport"}),
         ("nyaterm-transport", {"nyaterm-terminal-runtime", "nyaterm-files", "nyaterm-recording", "nyaterm-remote-ops", "nyaterm-desktop", "nyaterm-store", "nyaterm-ui"}),
         ("nyaterm-files", {"nyaterm-terminal-runtime", "nyaterm-recording", "nyaterm-remote-ops", "nyaterm-desktop", "nyaterm-store", "nyaterm-ui"}),
         ("nyaterm-remote-ops", {"nyaterm-terminal-runtime", "nyaterm-files", "nyaterm-recording", "nyaterm-desktop", "nyaterm-store", "nyaterm-ui"}),
@@ -163,12 +167,12 @@ def dependency_errors() -> list[str]:
                 and package != "nyaterm-core"
             )
             wrong_adapter_direction = (
-                crate in {"nyaterm-completion-runtime", "nyaterm-android", "nyaterm-x11", "nyaterm-agent-client", "nyaterm-ai-client", "nyaterm-cloud-storage", "nyaterm-updater", "nyaterm-preview", "nyaterm-translation-client"}
+                crate in {"nyaterm-completion-runtime", "nyaterm-automation-runtime", "nyaterm-android", "nyaterm-x11", "nyaterm-browser", "nyaterm-agent-client", "nyaterm-ai-client", "nyaterm-cloud-storage", "nyaterm-updater", "nyaterm-preview", "nyaterm-translation-client"}
                 and package.startswith("nyaterm-")
                 and package != "nyaterm-core"
-                # The shared Android/X11 wire contracts lives in the independent
+                # Shared Android/X11/Browser wire contracts live in the independent
                 # helper repository, not in this application's workspace.
-                and not (crate in {"nyaterm-android", "nyaterm-x11"} and package == "nyaterm-native-protocol")
+                and not (crate in {"nyaterm-android", "nyaterm-x11", "nyaterm-browser"} and package == "nyaterm-native-protocol")
             )
             wrong_mcp_direction = (
                 crate == "nyaterm-mcp-host"
@@ -180,7 +184,7 @@ def dependency_errors() -> list[str]:
                 and package.startswith("nyaterm-")
                 and package not in {"nyaterm-core", "nyaterm-terminal", "nyaterm-transport", "nyaterm-recording"}
             )
-            wrong_leaf_direction = crate in {"nyaterm-i18n", "nyaterm-executor", "nyaterm-mosh"} and package.startswith("nyaterm-")
+            wrong_leaf_direction = crate in {"nyaterm-i18n", "nyaterm-executor", "nyaterm-mosh", "nyaterm-et"} and package.startswith("nyaterm-")
             if wrong_leaf_direction or wrong_terminal_runtime_direction or wrong_mcp_direction or wrong_sync_direction or wrong_adapter_direction or package in forbidden or package == "gpui" or package.startswith("gpui-"):
                 errors.append(f"crate_boundary: {crate} must not depend on {package}")
     host_tools = tomllib.loads(

@@ -3,6 +3,7 @@
 pub(in crate::features) mod clipboard_copy;
 mod cwd_sync;
 mod delete_runtime;
+pub(in crate::features) mod directory_browser;
 mod drag_aggregate;
 mod drag_download;
 pub(in crate::features) mod drag_export;
@@ -194,6 +195,11 @@ impl NyaTermApp {
                 .ok_or_else(|| anyhow::anyhow!("the FTP connection is not ready"));
         }
         match self.session.file_browser_backend_for_session(session_id) {
+            Some(nyaterm_files::file_browser::FileBrowserBackendKind::Mtp) => self
+                .android_config_for_session(session_id)
+                .ok_or_else(|| anyhow::anyhow!(nyaterm_android::mtp::Error::Disconnected))
+                .and_then(|config| self.mtp_file_service(&config.device_key))
+                .map(FileBrowserService::Mtp),
             Some(nyaterm_files::file_browser::FileBrowserBackendKind::Adb) => self
                 .android_config_for_session(session_id)
                 .ok_or_else(|| anyhow::Error::new(nyaterm_android::error::AdbError::Offline))

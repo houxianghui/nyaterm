@@ -288,6 +288,10 @@ impl SessionStartFeatureState {
             return id.clone();
         }
         let (kind, ai_execution_profile) = match &connection.config {
+            ConnectionType::Et {
+                ai_execution_profile,
+                ..
+            } => (SessionKind::Et, *ai_execution_profile),
             ConnectionType::Mosh {
                 ai_execution_profile,
                 ..
@@ -316,8 +320,12 @@ impl SessionStartFeatureState {
                 ai_execution_profile,
                 ..
             } => (SessionKind::Serial, *ai_execution_profile),
-            ConnectionType::Adb { .. } => {
-                match options.android_view.unwrap_or(AndroidViewKind::Shell) {
+            ConnectionType::Adb { device, .. } => {
+                match options.android_view.unwrap_or(if device.is_mtp() {
+                    AndroidViewKind::Files
+                } else {
+                    AndroidViewKind::Shell
+                }) {
                     AndroidViewKind::Shell => (SessionKind::AdbShell, AiExecutionProfile::SendOnly),
                     AndroidViewKind::Files => (SessionKind::AdbFiles, AiExecutionProfile::Disabled),
                     AndroidViewKind::Screen => {
@@ -329,6 +337,10 @@ impl SessionStartFeatureState {
             ConnectionType::Vnc { .. } => (SessionKind::Vnc, AiExecutionProfile::Disabled),
             ConnectionType::Spice { .. } => (SessionKind::Spice, AiExecutionProfile::Disabled),
             ConnectionType::Ftp { .. } => (SessionKind::Ftp, AiExecutionProfile::Disabled),
+            // A browser connection opens in another application and never
+            // becomes a session. The launcher dispatch returns before this
+            // function, so this arm only keeps the match total.
+            ConnectionType::Browser { .. } => (SessionKind::LocalPty, AiExecutionProfile::Disabled),
         };
         let id = uuid();
         self.begin_preparation(
@@ -815,6 +827,29 @@ pub(in crate::features::session) fn failed_session_start_display_name(
 pub(super) const DEFAULT_DUPLICATE_STARTUP_DELAY_MS: u64 = 500;
 
 impl SessionFeatureState {
+    pub(in crate::features) fn cancel_pending_directory_inheritance(&mut self) {
+        fn clear(request: &mut Option<StartupCommandRequest>) {
+            if request
+                .as_ref()
+                .is_some_and(StartupCommandRequest::is_directory_inheritance)
+            {
+                *request = None;
+            }
+        }
+        for pending in self.start.pending.values_mut() {
+            clear(&mut pending.startup_command);
+        }
+        for failed in self.start.failed.values_mut() {
+            clear(&mut failed.pending.startup_command);
+        }
+        for completion in self.start.reconnect_completions.values_mut() {
+            clear(&mut completion.startup_command);
+        }
+        for metadata in self.metadata.values_mut() {
+            clear(&mut metadata.pending_ssh_startup_command);
+        }
+    }
+
     pub(in crate::features) fn start_request_can_start(
         &self,
         options: &SavedConnectionStartOptions,

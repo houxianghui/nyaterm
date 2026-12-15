@@ -523,13 +523,13 @@ impl NyaTermApp {
             cx.notify();
             return;
         }
-        let Some(quoted) = self.quoted_transfer_terminal_path(&value, part) else {
+        let Some(formatted) = self.format_transfer_terminal_path(&value, part) else {
             let message = self.transfer_terminal_path_error(&value, false);
             self.shell.set_status(message);
             cx.notify();
             return;
         };
-        if self.send_terminal_input(quoted.into_bytes(), cx) {
+        if self.send_terminal_input(formatted.into_bytes(), cx) {
             self.shell
                 .set_status(format!("sent remote {} to terminal", part.label()));
             self.transfer
@@ -679,6 +679,7 @@ mod tests {
 
     fn entry(name: &str, path: &str, file_type: SftpFileType) -> SftpFileEntry {
         SftpFileEntry {
+            mtp_object: None,
             name: name.to_string(),
             path: path.to_string(),
             file_type,
@@ -741,6 +742,7 @@ mod tests {
     #[test]
     fn browser_display_path_for_identity_uses_display_path_for_raw_tokens() {
         let entry = SftpFileEntry {
+            mtp_object: None,
             name: "client-rust.2026-09-11.log".to_string(),
             path: "./rocontrol2/client-rust.2026-09-11.log".to_string(),
             file_type: SftpFileType::File,

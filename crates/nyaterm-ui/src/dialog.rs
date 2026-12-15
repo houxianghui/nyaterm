@@ -6,17 +6,21 @@ use std::{
 
 use gpui::{
     App, ClickEvent, FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _, Window, WindowId, div, px,
+    RenderOnce, SharedString, Styled as _, Window, WindowId, div, px,
 };
 use gpui_kit::component::{
     DialogHandle, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
-    dialog::{Cancel, Confirm, Dialog, DialogAction, DialogButtonProps, DialogClose, DialogFooter},
+    dialog::{Cancel, Confirm, Dialog, DialogButtonProps, DialogClose, DialogFooter},
 };
+
+pub mod confirmation;
+
+#[cfg(test)]
+mod tests;
 
 pub struct NyaDialog {
     inner: Dialog,
-    focus_first_control: bool,
     shell_focus: Option<FocusHandle>,
     pointer_confirm: Rc<Cell<bool>>,
 }
@@ -33,11 +37,6 @@ pub struct NyaDialogHandle {
 struct DialogIdentities(HashMap<WindowId, Vec<(Weak<()>, DialogHandle)>>);
 
 impl Global for DialogIdentities {}
-
-const CANCEL_BUTTON_CONTEXT: &str = "NyaDialogCancelButton";
-const ACTION_BUTTON_CONTEXT: &str = "NyaDialogActionButton";
-struct DialogButtonBindings;
-impl Global for DialogButtonBindings {}
 
 impl NyaDialogHandle {
     pub fn is_active(&self) -> bool {
@@ -65,19 +64,12 @@ impl NyaDialog {
     fn from_component(inner: Dialog, shell_focus: Option<FocusHandle>) -> Self {
         Self {
             inner,
-            focus_first_control: false,
             shell_focus,
             pointer_confirm: Rc::new(Cell::new(false)),
         }
     }
 
-    /// Focus the first Tab stop inside the dialog once it opens.
-    pub fn focus_first_control(mut self, focus: bool) -> Self {
-        self.focus_first_control = focus;
-        self
-    }
-
-    pub fn title(mut self, title: impl IntoElement) -> Self {
+    pub fn title(mut self, title: impl IntoElement + 'static) -> Self {
         self.inner = self.inner.title(title);
         self
     }
@@ -94,6 +86,11 @@ impl NyaDialog {
 
     pub fn width(mut self, width: f32) -> Self {
         self.inner = self.inner.width(px(width));
+        self
+    }
+
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.inner = self.inner.p(px(padding));
         self
     }
 
@@ -127,7 +124,7 @@ impl NyaDialog {
         self.inner = self
             .inner
             .button_props(footer.button_props())
-            .footer(footer.into_footer(self.pointer_confirm.clone()));
+            .footer(footer.with_pointer_confirm(self.pointer_confirm.clone()));
         self
     }
 
@@ -196,7 +193,7 @@ pub struct NyaConfirmDialog {
 impl NyaConfirmDialog {
     pub fn new(dialog: NyaDialog, footer: NyaDialogFooter) -> Self {
         Self {
-            dialog: dialog.confirm(footer).focus_first_control(true),
+            dialog: dialog.confirm(footer),
             on_confirm: None,
         }
     }
@@ -243,6 +240,7 @@ impl NyaConfirmDialog {
     }
 }
 
+#[derive(IntoElement)]
 pub struct NyaDialogFooter {
     cancel_label: SharedString,
     action_label: SharedString,
@@ -250,6 +248,8 @@ pub struct NyaDialogFooter {
     disabled: bool,
     action_disabled: bool,
     loading: bool,
+    focus_action: bool,
+    pointer_confirm: Option<Rc<Cell<bool>>>,
 }
 
 impl NyaDialogFooter {
@@ -264,11 +264,20 @@ impl NyaDialogFooter {
             disabled: false,
             action_disabled: false,
             loading: false,
+            focus_action: false,
+            pointer_confirm: None,
         }
     }
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// Focus the primary action once when this footer mounts. Forms normally
+    /// leave initial focus to their first input; destructive prompts to Cancel.
+    pub fn focus_action(mut self) -> Self {
+        self.focus_action = true;
         self
     }
 
@@ -288,8 +297,11 @@ impl NyaDialogFooter {
         self
     }
 
-    pub fn into_element(self) -> impl IntoElement {
-        self.into_footer(Rc::new(Cell::new(false)))
+    fn with_pointer_confirm(self, pointer_confirm: Rc<Cell<bool>>) -> Self {
+        Self {
+            pointer_confirm: Some(pointer_confirm),
+            ..self
+        }
     }
 
     /// The action button's variant for both footer construction paths.
@@ -311,35 +323,84 @@ impl NyaDialogFooter {
             .show_cancel(true)
             .ok_variant(self.action_variant())
     }
+}
 
-    fn into_footer(self, pointer_confirm: Rc<Cell<bool>>) -> DialogFooter {
+impl RenderOnce for NyaDialogFooter {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let action_variant = self.action_variant();
-        let cancel = Button::new("nya-dialog-cancel")
-            .outline()
-            .label(self.cancel_label)
-            .disabled(self.disabled)
-            .key_context(CANCEL_BUTTON_CONTEXT)
-            .debug_selector(|| "nya-dialog-cancel-button".to_string());
-        let action = Button::new("nya-dialog-action")
-            .label(self.action_label)
-            .with_variant(action_variant)
-            .loading(self.loading)
-            .disabled(self.disabled || self.action_disabled)
-            .key_context(ACTION_BUTTON_CONTEXT)
-            .on_click(move |_, _, _| pointer_confirm.set(true))
-            .debug_selector(|| "nya-dialog-action-button".to_string());
 
+        // Let the close primitive own activation on the button itself so
+        // native keyboard clicks cancel as well as pointer clicks do.
+        let cancel = DialogClose::new().trigger(|button| {
+            crate::button::keyboard_button(
+                button
+                    .outline()
+                    .min_w(px(80.))
+                    .h(px(34.))
+                    .label(self.cancel_label)
+                    .disabled(self.disabled)
+                    .debug_selector(|| "nya-dialog-cancel-button".to_string()),
+            )
+        });
+        let action = DialogActionButton {
+            label: self.action_label,
+            variant: action_variant,
+            disabled: self.disabled || self.action_disabled,
+            loading: self.loading,
+            autofocus: self.focus_action,
+            pointer_confirm: self.pointer_confirm,
+        };
+
+        // Keep keyed button state mounted during saves. Each action retains its
+        // intrinsic width rather than inheriting the close primitive's width.
         DialogFooter::new()
-            .child(if self.disabled {
-                cancel.into_any_element()
-            } else {
-                DialogClose::new().child(cancel).into_any_element()
+            .child(div().flex_none().child(cancel))
+            .child(div().flex_none().child(action))
+    }
+}
+
+#[derive(IntoElement)]
+struct DialogActionButton {
+    label: SharedString,
+    variant: ButtonVariant,
+    disabled: bool,
+    loading: bool,
+    autofocus: bool,
+    pointer_confirm: Option<Rc<Cell<bool>>>,
+}
+
+impl RenderOnce for DialogActionButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state("nya-dialog-action-focus", cx, |window, cx| {
+                let focus = cx.focus_handle();
+                if self.autofocus && !self.disabled && !self.loading {
+                    window.focus(&focus, cx);
+                }
+                focus
             })
-            .child(if self.disabled || self.action_disabled {
-                action.into_any_element()
-            } else {
-                DialogAction::new().child(action).into_any_element()
-            })
+            .read(cx)
+            .clone();
+        let pointer_confirm = self.pointer_confirm.clone();
+        crate::button::keyboard_button(
+            Button::new("nya-dialog-action")
+                .min_w(px(80.))
+                .h(px(34.))
+                .label(self.label)
+                .with_variant(self.variant)
+                .track_focus(&focus)
+                .disabled(self.disabled)
+                .loading(self.loading)
+                .debug_selector(|| "nya-dialog-action-button".to_string())
+                .on_click(move |_, window, cx| {
+                    if let Some(pointer_confirm) = &pointer_confirm {
+                        pointer_confirm.set(true);
+                    }
+                    // Dispatch from this button even if a native child surface
+                    // has taken keyboard focus away from the dialog.
+                    focus.dispatch_action(&Confirm { secondary: false }, window, cx);
+                }),
+        )
     }
 }
 
@@ -347,16 +408,14 @@ fn nya_dialog_action_footer(
     action_label: SharedString,
     action_variant: ButtonVariant,
 ) -> DialogFooter {
-    DialogFooter::new().child(nya_dialog_action(action_label, action_variant))
-}
-
-fn nya_dialog_action(action_label: SharedString, action_variant: ButtonVariant) -> DialogAction {
-    DialogAction::new().child(
-        Button::new("nya-dialog-action")
-            .label(action_label)
-            .with_variant(action_variant)
-            .debug_selector(|| "nya-dialog-action-button".to_string()),
-    )
+    DialogFooter::new().child(DialogActionButton {
+        label: action_label,
+        variant: action_variant,
+        disabled: false,
+        loading: false,
+        autofocus: false,
+        pointer_confirm: None,
+    })
 }
 
 pub trait NyaDialogWindowExt {
@@ -387,31 +446,10 @@ impl NyaDialogWindowExt for Window {
     {
         let marker = Rc::new(());
         let weak = Rc::downgrade(&marker);
-        if !cx.has_global::<DialogButtonBindings>() {
-            cx.set_global(DialogButtonBindings);
-            // Dialog's own `enter -> Confirm` binding runs before GPUI can
-            // synthesize a button click on KeyUp. More specific button
-            // contexts keep Enter/Space on the focused footer control.
-            cx.bind_keys([
-                gpui::KeyBinding::new("enter", Cancel, Some(CANCEL_BUTTON_CONTEXT)),
-                gpui::KeyBinding::new("space", Cancel, Some(CANCEL_BUTTON_CONTEXT)),
-                gpui::KeyBinding::new(
-                    "enter",
-                    Confirm { secondary: false },
-                    Some(ACTION_BUTTON_CONTEXT),
-                ),
-                gpui::KeyBinding::new(
-                    "space",
-                    Confirm { secondary: false },
-                    Some(ACTION_BUTTON_CONTEXT),
-                ),
-            ]);
-        }
         // The component stack reruns this builder on every frame the dialog is
         // visible, so schedule the opt-in focus move exactly once per opening.
         // On the first build the dialog's Tab stops are not laid out yet; the
         // next-frame callback uses the first completed rendered frame instead.
-        let focus_guard = Rc::new(Cell::new(false));
         let shell_focus = Rc::new(RefCell::new(None));
         let shell_focus_slot = Rc::clone(&shell_focus);
         let lifecycle = self.open_tracked_dialog(cx, move |dialog, window, cx| {
@@ -426,11 +464,9 @@ impl NyaDialogWindowExt for Window {
                 window,
                 cx,
             );
-            if built.focus_first_control && !focus_guard.replace(true) {
-                window.on_next_frame(|window, cx| window.focus_next(cx));
-            }
             built
                 .into_component()
+                .font(crate::theme_bridge::component_typography(cx).font)
                 .shadow(gpui_base::Theme::global(cx).tokens.shadow.lg)
         });
         // `gpui-kit` focuses the dialog's shell handle before returning, but
@@ -480,7 +516,7 @@ impl NyaDialogWindowExt for Window {
 }
 
 #[cfg(test)]
-mod tests {
+mod variant_tests {
     use gpui_kit::component::button::ButtonVariant;
 
     use super::NyaDialogFooter;

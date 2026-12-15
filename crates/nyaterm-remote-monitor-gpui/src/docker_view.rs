@@ -23,7 +23,8 @@ use super::docker::{
 /// dependency of that view, so a single app read here would re-dirty this panel on every
 /// unrelated `app.notify()`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn docker_panel(
+fn docker_body(
+    guard: crate::actions::ContainerInteractionToken,
     chrome: PanelChrome,
     has_session: bool,
     mut docker: DockerPresentationState,
@@ -41,8 +42,9 @@ pub(crate) fn docker_panel(
     // box needs it mutably.
     // Built from the handle the snapshot carries. Reading that entity here is wanted:
     // typing notifies it, which invalidates this panel and nothing else.
-    let docker_search_input =
-        NyaSearchInput::new("remote.docker.filter", &search).into_any_element();
+    let docker_search_input = NyaSearchInput::new("remote.docker.filter", &search)
+        .metrics(chrome.metrics)
+        .into_any_element();
     if !has_session {
         return div()
             .size_full()
@@ -55,12 +57,14 @@ pub(crate) fn docker_panel(
             .into_any_element();
     }
     let Some(overview) = docker.overview.take() else {
-        let message = if docker.pending || !docker.status.contains("failed") {
+        let message = if docker.authorization_required {
+            t!("containerManager.authorizationRequired")
+        } else if docker.pending || !docker.status.contains("failed") {
             labels.loading.clone()
         } else {
             let detail = docker
                 .status
-                .strip_prefix("Docker operation failed:")
+                .strip_prefix("Container operation failed:")
                 .unwrap_or(&docker.status)
                 .trim();
             format!("{}\n{}", labels.error, truncate_preview(detail, 240)).into()
@@ -88,6 +92,8 @@ pub(crate) fn docker_panel(
     let query_empty = docker.search_draft.trim().is_empty();
     let menu_bg = chrome.surface;
     let render_context = DockerRenderContext {
+        guard,
+        metrics: chrome.metrics,
         palette,
         menu_bg,
         labels: labels.clone(),
@@ -109,24 +115,34 @@ pub(crate) fn docker_panel(
         .into_any_element(),
         DockerDerivedItems::Images(filtered) => docker_images_panel(
             palette,
+            chrome.metrics,
             filtered,
             labels.clone(),
             resource_scroll.clone(),
+            guard,
             cx,
         )
         .into_any_element(),
         DockerDerivedItems::Volumes(filtered) => docker_volumes_panel(
             palette,
+            chrome.metrics,
             filtered,
             labels.clone(),
             resource_scroll.clone(),
+            guard,
             cx,
         )
         .into_any_element(),
-        DockerDerivedItems::Networks(filtered) => {
-            docker_networks_panel(palette, filtered, labels.clone(), resource_scroll, cx)
-                .into_any_element()
-        }
+        DockerDerivedItems::Networks(filtered) => docker_networks_panel(
+            palette,
+            chrome.metrics,
+            filtered,
+            labels.clone(),
+            resource_scroll,
+            guard,
+            cx,
+        )
+        .into_any_element(),
         DockerDerivedItems::Compose(filtered) => docker_compose_panel(
             render_context.clone(),
             DockerComposePanelState {
@@ -170,7 +186,7 @@ pub(crate) fn docker_panel(
         .bg(chrome.transparent_surface)
         .child(
             div()
-                .h(px(32.))
+                .h(px(chrome.metrics.form_control_height()))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -204,5 +220,47 @@ pub(crate) fn docker_panel(
                 .overflow_hidden()
                 .child(docker_content),
         )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn docker_panel(
+    chrome: PanelChrome,
+    has_session: bool,
+    docker: DockerPresentationState,
+    filtered: DockerDerivedItems,
+    active_tab: DockerTab,
+    panel_width: f32,
+    search: Entity<NyaInputState>,
+    container_scroll: UniformListScrollHandle,
+    resource_scroll: UniformListScrollHandle,
+    host: crate::actions::HostInteractionToken,
+    cx: &mut Context<RemoteMonitorPanel>,
+) -> gpui::AnyElement {
+    let guard = crate::actions::ContainerInteractionToken {
+        host,
+        generation: docker.generation,
+    };
+    let toolbar = super::docker::environment::environment_bar(&docker, guard, chrome.metrics, cx);
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .overflow_hidden()
+        .p(px(4.))
+        .child(toolbar)
+        .child(div().flex_1().min_h_0().child(docker_body(
+            guard,
+            chrome,
+            has_session,
+            docker,
+            filtered,
+            active_tab,
+            panel_width,
+            search,
+            container_scroll,
+            resource_scroll,
+            cx,
+        )))
         .into_any_element()
 }

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, SharedString, Subscription,
 };
+pub(in crate::features) use nyaterm_core::connection_list::ConnectionListRowsKey;
+use nyaterm_core::connection_list::ConnectionListSectionKey;
 use nyaterm_core::connection_search::normalize_connection_search_query;
 use nyaterm_core::{AppSettingsSummary, ConnectionType, Group, SavedConnection};
 use nyaterm_ui::{ChildWindowSlot, NyaWindowHandle};
@@ -114,28 +116,6 @@ pub(in crate::features) struct ConnectionListModelSnapshot {
     pub rows: Arc<[ConnectionListRow]>,
     pub widest_row: Option<usize>,
     pub stats: ConnectionListModelStats,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ConnectionListSectionKey {
-    connections_revision: u64,
-    groups_revision: u64,
-    search_revision: u64,
-    sort_revision: u64,
-    query: String,
-    sort_mode: ConnectionSortMode,
-}
-
-/// The flat-row cache key, also the backbone of the panel snapshot key.
-///
-/// Complete by construction for what it covers: the catalog keeps its vectors
-/// private behind two mutators that both bump, and the four list revisions are
-/// bumped by the only methods that can change what they stand for.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::features) struct ConnectionListRowsKey {
-    section_key: ConnectionListSectionKey,
-    expanded_groups_revision: u64,
-    group_editor_revision: u64,
 }
 
 #[derive(Default)]
@@ -858,7 +838,14 @@ impl ConnectionFeatureState {
         for (index, field, value, placeholder) in seeds {
             let key = (index, field);
             if let Some(entity) = self.editor.forwarding_endpoint_fields.get(&key) {
-                if entity.read(cx).value(cx) != value {
+                // The field owns its text while focused, including an IME
+                // preedit the draft has not seen yet. Value changes that come
+                // from the editor rebuild these entities instead.
+                let needs_sync = {
+                    let current = entity.read(cx);
+                    !current.has_focus() && current.value(cx) != value
+                };
+                if needs_sync {
                     entity.update(cx, |entity, cx| entity.set_content(&value, cx));
                 }
                 continue;
@@ -907,12 +894,13 @@ impl ConnectionFeatureState {
         }
     }
 
-    /// Push every draft value back into its field.
+    /// Push changed draft values back into their fields.
     ///
     /// For the changes the runtime makes on the draft's behalf — switching the
     /// connection kind rewrites the port — where the boxes would otherwise keep
-    /// showing what the draft no longer says. `set_content` is a no-op when the
-    /// text already matches, so this cannot disturb what is being typed.
+    /// showing what the draft no longer says. A focused text field owns its
+    /// edit and any IME preedit, so its new value is deferred until blur; a
+    /// committed edit supersedes the deferred value.
     pub fn sync_editor_fields_from_draft(&mut self, cx: &mut App) {
         let Some(draft) = self.editor.draft.as_ref() else {
             return;
@@ -922,9 +910,13 @@ impl ConnectionFeatureState {
                 continue;
             }
             if let Some(entity) = self.editor.fields.get(&field) {
-                entity.update(cx, |entity, cx| entity.set_content(&value, cx));
+                // Always call the helper: when the field already shows `value`
+                // it also clears a stale deferred value from an earlier draft.
+                entity.update(cx, |entity, cx| entity.sync_external_content(&value, cx));
             }
-            if let Some(entity) = self.editor.number_fields.get(&field) {
+            if let Some(entity) = self.editor.number_fields.get(&field)
+                && entity.read(cx).value(cx) != value
+            {
                 entity.update(cx, |entity, cx| entity.set_content(&value, cx));
             }
         }
@@ -1014,6 +1006,16 @@ impl ConnectionFeatureState {
         }
         if let Some(draft) = self.editor.draft.as_mut() {
             draft.android_screen = settings;
+        }
+    }
+    pub(in crate::features) fn set_android_editor_mtp(&mut self, value: bool) {
+        if self.editor_save_in_flight() {
+            return;
+        }
+        if let Some(draft) = self.editor.draft.as_mut() {
+            draft.android_mtp = value;
+            draft.host.clear();
+            draft.working_dir = if value { "/" } else { "/sdcard/" }.into();
         }
     }
     pub(in crate::features) fn set_android_editor_usb(&mut self, value: bool) {
@@ -1388,7 +1390,10 @@ impl ConnectionFeatureState {
             };
             if !matches!(
                 editor.kind,
-                ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                ConnectionKindTab::Et
+                    | ConnectionKindTab::Mosh
+                    | ConnectionKindTab::Ssh
+                    | ConnectionKindTab::Telnet
             ) {
                 return;
             }

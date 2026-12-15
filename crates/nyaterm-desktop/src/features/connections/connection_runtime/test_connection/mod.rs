@@ -28,6 +28,7 @@ const CONNECTION_TEST_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ConnectionTestSuccess {
     SshAuthenticated,
+    EtConnected,
     TcpReachable,
     FtpAuthenticated,
     TelnetAuthenticated,
@@ -36,6 +37,7 @@ pub(super) enum ConnectionTestSuccess {
     SpiceConnected,
     SerialOpened,
     AdbDeviceConnected,
+    MtpConnected,
 }
 
 /// Whether the editor can probe this connection kind.
@@ -46,6 +48,7 @@ pub(in crate::features) fn connection_kind_supports_test(kind: ConnectionKindTab
     matches!(
         kind,
         ConnectionKindTab::Ssh
+            | ConnectionKindTab::Et
             | ConnectionKindTab::Mosh
             | ConnectionKindTab::Telnet
             | ConnectionKindTab::Serial
@@ -211,6 +214,10 @@ impl NyaTermApp {
             return;
         }
         let (message, kind) = match result {
+            Ok(Ok(ConnectionTestSuccess::EtConnected)) => (
+                t!("et.testOk").to_string(),
+                nyaterm_ui::notification::NyaNotificationKind::Success,
+            ),
             Ok(Ok(ConnectionTestSuccess::SshAuthenticated)) => (
                 t!("dialog.testConnectionSshOk").to_string(),
                 nyaterm_ui::notification::NyaNotificationKind::Success,
@@ -241,6 +248,10 @@ impl NyaTermApp {
             ),
             Ok(Ok(ConnectionTestSuccess::SerialOpened)) => (
                 t!("dialog.testConnectionSerialOk").to_string(),
+                nyaterm_ui::notification::NyaNotificationKind::Success,
+            ),
+            Ok(Ok(ConnectionTestSuccess::MtpConnected)) => (
+                t!("android.mtpConnected").to_string(),
                 nyaterm_ui::notification::NyaNotificationKind::Success,
             ),
             Ok(Ok(ConnectionTestSuccess::AdbDeviceConnected)) => (

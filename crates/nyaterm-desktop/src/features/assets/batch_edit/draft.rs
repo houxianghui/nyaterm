@@ -80,10 +80,10 @@ impl BatchScopeDraft {
             .iter()
             .map(|connection| (connection.id.as_str(), connection))
             .collect();
-        for field in EDITABLE_FIELDS
-            .into_iter()
-            .filter(|field| field.rdp_group().is_some())
-        {
+        for field in EDITABLE_FIELDS.into_iter().filter(|field| {
+            crate::features::assets::batch_edit::field_policy::batch_field_rdp_group(*field)
+                .is_some()
+        }) {
             let (basis, value, applicability) =
                 compute_rdp_field_basis(&by_id, targets, field, &edit);
             self.basis.insert(field, basis);
@@ -205,8 +205,11 @@ impl BatchScopeDraft {
             }
             if self.mode(field) == BatchEditMode::Clear {
                 match field {
+                    BatchFieldKey::EtServerPath => edit.et.server_path = BatchField::Clear,
                     BatchFieldKey::MoshServerPath => edit.mosh.server_path = BatchField::Clear,
+                    BatchFieldKey::EtTcpHost => edit.et.tcp_host = BatchField::Clear,
                     BatchFieldKey::MoshUdpHost => edit.mosh.udp_host = BatchField::Clear,
+                    BatchFieldKey::EtTcpPort => edit.et.tcp_port = BatchField::Clear,
                     BatchFieldKey::MoshPortStart => edit.mosh.udp_port_start = BatchField::Clear,
                     BatchFieldKey::MoshPortEnd => edit.mosh.udp_port_end = BatchField::Clear,
                     BatchFieldKey::MoshPrediction => edit.mosh.prediction = BatchField::Clear,
@@ -487,10 +490,15 @@ impl BatchScopeDraft {
                 self.require_text(field)?;
             }
             match field {
+                BatchFieldKey::EtServerPath => edit.et.server_path = self.text_field(field, true),
                 BatchFieldKey::MoshServerPath => {
                     edit.mosh.server_path = self.text_field(field, true)
                 }
+                BatchFieldKey::EtTcpHost => edit.et.tcp_host = self.text_field(field, true),
                 BatchFieldKey::MoshUdpHost => edit.mosh.udp_host = self.text_field(field, true),
+                BatchFieldKey::EtTcpPort => {
+                    edit.et.tcp_port = BatchField::Set(self.require_number::<u16>(field)?)
+                }
                 BatchFieldKey::MoshPortStart => {
                     edit.mosh.udp_port_start = BatchField::Set(self.require_number::<u16>(field)?)
                 }
@@ -1335,7 +1343,11 @@ impl AssetBatchEditDraft {
                 .kind
                 .map(crate::models::ConnectionKindTab::from_batch_kind)
                 .unwrap_or(crate::models::ConnectionKindTab::Ssh);
-            let value = field.default_value(kind).unwrap_or_default();
+            let value =
+                crate::features::assets::batch_edit::field_policy::batch_field_default_value(
+                    field, kind,
+                )
+                .unwrap_or_default();
             if field.is_bool() {
                 self.current.bool_values.insert(field, value == "true");
             } else {

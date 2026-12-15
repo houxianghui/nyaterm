@@ -83,6 +83,34 @@ impl NyaTermApp {
         corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        // An orphaned session pane renders an empty terminal canvas: its view
+        // state and/or catalog entry are gone while a stale tab/active id still
+        // points at it. This happens when a failed RDP tab is closed and the
+        // stale legacy split wins the next-tab selection, and when a backend
+        // release error drops the view state before the UI cleanup.
+        let reconnect_pending = self.session.start_reconnect_is_pending(&session_id);
+        let terminal_tab =
+            crate::models::WorkspaceTabId::from_layout_key(&session_id).is_terminal_session();
+        let remote_desktop_kind = self.session.metadata(&session_id).is_some_and(|metadata| {
+            matches!(
+                metadata.launch_config,
+                crate::models::SessionLaunchConfig::Rdp(_)
+                    | crate::models::SessionLaunchConfig::Vnc(_)
+                    | crate::models::SessionLaunchConfig::Spice(_)
+            )
+        });
+        let orphan_session = terminal_tab
+            && !self.session.has_session(&session_id)
+            && !self.remote_desktop.is_session(&session_id)
+            && !reconnect_pending
+            && !self.session_is_sftp_only(&session_id);
+        if orphan_session
+            || (remote_desktop_kind
+                && !self.remote_desktop.is_session(&session_id)
+                && !reconnect_pending)
+        {
+            return self.empty_workspace_state(cx).into_any_element();
+        }
         if self.is_remote_desktop_detached_fullscreen(&session_id)
             && let Some(host) = self.remote_desktop_fullscreen_window()
         {
@@ -124,7 +152,6 @@ impl NyaTermApp {
         let terminal_view = !android_view
             && !self.remote_desktop.is_session(&session_id)
             && !self.session_is_sftp_only(&session_id);
-        let reconnect_pending = self.session.start_reconnect_is_pending(&session_id);
         if !terminal_view && reconnect_pending {
             return self
                 .workspace_reconnect_pending_state(&session_id, corners)
@@ -151,10 +178,8 @@ impl NyaTermApp {
         } else {
             // Keep the input surface mounted so a failed retry still accepts
             // Enter and the existing scrollback remains available throughout.
-            let terminal = self
-                .terminal_canvas_for(session_id.clone(), corners, cx)
-                .into_any_element();
-            self.with_terminal_reconnect_status(&session_id, terminal, cx)
+            self.terminal_canvas_for(session_id.clone(), corners, cx)
+                .into_any_element()
         };
         self.with_session_notice_bar(&session_id, content, cx)
     }
@@ -190,8 +215,22 @@ impl NyaTermApp {
             },
             cx,
         );
-        let mut area = div().flex_1().min_h_0().min_w_0().flex().flex_col();
-        area = area.child(div().flex_1().min_h_0().min_w_0().child(tree));
+        let mut area = div()
+            .size_full()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col();
+        area = area.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(tree),
+        );
         if has_tmux_strip {
             area = area.child(self.tmux_window_strip(&tab_root, corners, cx));
         }
@@ -215,6 +254,7 @@ impl NyaTermApp {
                 let focus_id = session_id.clone();
                 let pane = div()
                     .id(SharedString::from(format!("workspace-leaf-{session_id}")))
+                    .debug_selector(|| format!("workspace-leaf-{session_id}"))
                     .size_full()
                     .min_h_0()
                     .min_w_0()
@@ -240,8 +280,17 @@ impl NyaTermApp {
                         }
                         cx.notify();
                     }));
-                pane.child(div().flex_1().min_h_0().overflow_hidden().child(content))
-                    .into_any_element()
+                pane.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(content),
+                )
+                .into_any_element()
             }
             WorkspacePaneNode::Split {
                 id,

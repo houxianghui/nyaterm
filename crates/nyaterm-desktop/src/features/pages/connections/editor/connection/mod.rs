@@ -18,6 +18,8 @@ pub(in crate::features::pages::connections) use groups::ordered_connection_group
 use crate::models::ConnectionEditorFocusTarget;
 mod android;
 mod authentication;
+mod browser;
+mod et;
 mod ftp;
 mod layout;
 mod local;
@@ -49,6 +51,7 @@ use nyaterm_ui::{
     radius_md, radius_sm,
 };
 
+use self::browser::connection_editor_browser_section;
 use self::ftp::connection_editor_ftp_section;
 use self::local::connection_editor_local_section;
 use self::rdp::connection_editor_rdp_section;
@@ -173,7 +176,8 @@ impl NyaTermApp {
         }
         self.connection_state
             .ensure_editor_forwarding_endpoint_fields(cx);
-        self.connection_state.sync_editor_password_input(cx);
+        self.connection_state
+            .sync_editor_password_input_for_render(cx);
         let password_disabled =
             editor.kind == ConnectionKindTab::Vnc && editor.vnc_security.mode == "none";
         if let Some(input) = self
@@ -263,7 +267,10 @@ impl NyaTermApp {
             .filter(|_| {
                 matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
+                        | ConnectionKindTab::Ssh
+                        | ConnectionKindTab::Telnet
                 )
             })
             .or(editor.password_id.as_ref())
@@ -343,7 +350,10 @@ impl NyaTermApp {
             options::ssh_key_choices(self.security.ssh_keys(), editor.key_id.as_deref());
         let password_selected = if matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             editor.account_id.as_deref()
         } else {
@@ -351,7 +361,10 @@ impl NyaTermApp {
         };
         let password_reference = if matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             editor.account_id.as_ref()
         } else {
@@ -415,6 +428,8 @@ impl NyaTermApp {
             options::ftp_filename_encoding_choices(&editor.ftp_filename_encoding);
         let ftp_security_options = options::ftp_security_mode_choices(&editor.ftp_security_mode);
         let ftp_tls_version_options = options::ftp_tls_version_choices(&editor.ftp_tls_version);
+        let browser_open_mode_options =
+            options::browser_open_mode_choices(&editor.browser_open_mode);
         let ssh_algorithm_mode_options =
             options::ssh_algorithm_mode_choices(&editor.ssh_algorithm_mode);
         let serial_port_options = options::editor_serial_port_choices(
@@ -510,6 +525,11 @@ impl NyaTermApp {
             (
                 ConnectionEditorSelect::FtpTlsVersion,
                 ftp_tls_version_options.as_slice(),
+                String::new(),
+            ),
+            (
+                ConnectionEditorSelect::BrowserOpenMode,
+                browser_open_mode_options.as_slice(),
                 String::new(),
             ),
             (
@@ -708,7 +728,10 @@ impl NyaTermApp {
             .editor_anchor(ConnectionEditorFocusTarget::Heading);
         let account_id = if matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             editor.account_id.as_deref()
         } else {
@@ -813,7 +836,8 @@ impl NyaTermApp {
         let icon_rows = (CONNECTION_ICON_OPTIONS.len() + custom_icons.len()).div_ceil(7);
         // Every icon cell is 28 px, with a 4 px gap between rows.
         let icon_grid_height = icon_rows * 28 + icon_rows.saturating_sub(1) * 4;
-        let icon_viewport_height = icon_grid_height.min(280) as f32;
+        // The default grid uses nine rows; leave one more row for custom icons.
+        let icon_viewport_height = icon_grid_height.min(316) as f32;
         let mut icon_grid = div()
             .grid()
             .grid_cols(7)
@@ -1155,6 +1179,9 @@ impl NyaTermApp {
             })
             .when(editor.kind == ConnectionKindTab::Ftp, |this| {
                 this.child(connection_editor_ftp_section(section_context, cx))
+            })
+            .when(editor.kind == ConnectionKindTab::Browser, |this| {
+                this.child(connection_editor_browser_section(section_context, cx))
             })
             .when(editor.section == ConnectionEditorSection::Basic, |this| {
                 this.child(tags::connection_tags_field(palette, &editor, &fields, cx))

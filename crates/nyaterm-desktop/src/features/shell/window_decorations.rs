@@ -10,7 +10,7 @@ impl NyaTermApp {
     }
 
     pub(crate) fn window_decoration_preview(&self) -> Option<WindowDecoration> {
-        self.shell
+        self.settings
             .has_settings_draft()
             .then(|| self.settings.summary().window_decorations.clone())
     }
@@ -102,14 +102,14 @@ mod tests {
         });
         owner.update(&mut cx, |app, cx| {
             app.open_page(crate::models::NavItem::Settings, cx);
-            assert!(app.shell.has_settings_draft());
+            assert!(app.settings.has_settings_draft());
             assert!(app.settings_tab_is_open());
             app.set_window_decorations(WindowDecoration::Server, cx);
         });
         other.update(&mut cx, |app, cx| {
             app.open_page(crate::models::NavItem::Settings, cx);
             assert!(
-                !app.shell.has_settings_draft(),
+                !app.settings.has_settings_draft(),
                 "a second window must not start another draft"
             );
             assert!(
@@ -147,7 +147,7 @@ mod tests {
             );
             #[cfg(not(target_os = "linux"))]
             assert!(prompt_options.window_decorations.is_none());
-            cx.open_window(options, |_, cx| cx.new(|_| EmptyWindow))
+            cx.open_window_sync(options, |_, cx| cx.new(|_| EmptyWindow))
                 .unwrap()
         });
         handles.push(child);

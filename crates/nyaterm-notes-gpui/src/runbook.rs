@@ -2,7 +2,13 @@
 use gpui::{App, IntoElement, Window, div, prelude::*, px, rgb};
 use nyaterm_core::terminal::script::{ScriptEnvironment, ScriptLanguage};
 use nyaterm_ui::icons::mono_icon;
-use nyaterm_ui::text::NyaCodeBlockActions;
+use nyaterm_ui::text::{
+    NyaCodeBlockActions, NyaCodeBlockDecoration, NyaCodeBlockPresentation, NyaCodeBlockPresenter,
+};
+use std::ops::Range;
+
+pub type CommandGrouping =
+    Arc<dyn Fn(ScriptLanguage, &str) -> Option<Vec<Range<usize>>> + Send + Sync>;
 use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaDropdownMenu, NyaIconButton, NyaMenuItem, NyaScrollable as _,
     NyaTooltip, ThemePalette,
@@ -14,12 +20,15 @@ use std::sync::Arc;
 pub struct Target {
     pub key: String,
     pub label: String,
+    pub details: String,
+    pub environment: Option<ScriptEnvironment>,
     pub available: bool,
     pub insert_available: bool,
     pub multiline_insert_available: bool,
 }
 #[derive(Clone, Default)]
 pub struct RunbookView {
+    pub command_groups: Option<CommandGrouping>,
     pub targets: Vec<Target>,
     pub selected_label: Option<String>,
     pub selected_details: Option<String>,
@@ -28,6 +37,7 @@ pub struct RunbookView {
     pub insert_available: bool,
     pub multiline_insert_available: bool,
     pub selected_error: Option<String>,
+    pub selected_environment: Option<ScriptEnvironment>,
     pub pending: Option<Review>,
     pub feedback: Option<String>,
     pub feedback_details: Option<String>,
@@ -44,6 +54,7 @@ pub struct Review {
 }
 pub enum RunbookAction {
     Select(String),
+    ClearTarget,
     Run {
         code: String,
         language: String,
@@ -120,6 +131,8 @@ pub fn target_selector(
     );
     let color = if view.selected_label.is_some() && !view.selected_available {
         palette.warning
+    } else if view.selected_available {
+        palette.text
     } else {
         palette.text_muted
     };
@@ -134,7 +147,7 @@ pub fn target_selector(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(rgb(color))
                     .child(label.clone()),
             )
@@ -155,18 +168,44 @@ pub fn target_selector(
                 .max_width(px(480.))
                 .max_height(px(320.))
                 .scrollable(true)
-                .disabled(view.targets.is_empty())
-                .items(view.targets.iter().map(|target| {
-                    let handler = handler.clone();
-                    let key = target.key.clone();
-                    NyaMenuItem::action(target.label.clone())
-                        .checked(view.selected_key.as_ref() == Some(&key))
-                        .on_click(move |_, window, cx| {
-                            handler(RunbookAction::Select(key.clone()), window, cx)
-                        })
-                })),
+                .disabled(
+                    view.pending.is_some()
+                        || (view.targets.is_empty() && view.selected_key.is_none()),
+                )
+                .items_dynamic({
+                    let view = view.clone();
+                    move |_, _| target_items(&view, &handler)
+                }),
         )
         .into_any_element()
+}
+
+fn target_items(view: &RunbookView, handler: &RunbookHandler) -> Vec<NyaMenuItem> {
+    let mut items: Vec<_> = view
+        .targets
+        .iter()
+        .map(|target| {
+            let handler = handler.clone();
+            let key = target.key.clone();
+            NyaMenuItem::action(target.label.clone())
+                .checked(view.selected_key.as_ref() == Some(&key))
+                .on_click(move |_, window, cx| {
+                    handler(RunbookAction::Select(key.clone()), window, cx)
+                })
+        })
+        .collect();
+    if view.selected_key.is_some() {
+        if !items.is_empty() {
+            items.push(NyaMenuItem::separator());
+        }
+        let handler = handler.clone();
+        items.push(
+            NyaMenuItem::action(t!("notes.runClearTarget"))
+                .disabled(view.pending.is_some())
+                .on_click(move |_, window, cx| handler(RunbookAction::ClearTarget, window, cx)),
+        );
+    }
+    items
 }
 
 pub fn controls(
@@ -220,6 +259,7 @@ pub fn controls(
                                 ScriptEnvironment::Posix,
                                 ScriptEnvironment::Fish,
                                 ScriptEnvironment::PowerShell,
+                                ScriptEnvironment::RouterOs,
                             ]
                             .into_iter()
                             .map(|env| {
@@ -303,6 +343,7 @@ fn environment_label(environment: ScriptEnvironment) -> String {
         ScriptEnvironment::Posix => "POSIX (sh / bash / zsh)",
         ScriptEnvironment::Fish => "Fish",
         ScriptEnvironment::PowerShell => "PowerShell",
+        ScriptEnvironment::RouterOs => "RouterOS",
     }
     .into()
 }
@@ -374,45 +415,70 @@ fn run_menu(
         .targets
         .iter()
         .filter(|target| Some(&target.key) != view.selected_key.as_ref())
-        .map(|target| {
-            NyaMenuItem::submenu(
-                target.label.clone(),
-                vec![
-                    action_item(
-                        t!("notes.run").to_string(),
-                        code,
-                        language,
-                        Some(target.key.clone()),
-                        false,
-                        idle && target.available,
-                        handler,
-                    ),
-                    action_item(
-                        t!("notes.runInsert").to_string(),
-                        code,
-                        language,
-                        Some(target.key.clone()),
-                        true,
-                        idle && target.insert_available
-                            && (!multiline || target.multiline_insert_available),
-                        handler,
-                    ),
-                ],
-            )
-        })
         .collect();
     if !others.is_empty() {
         items.push(NyaMenuItem::separator());
-        items.push(
-            NyaMenuItem::submenu(t!("notes.runTo"), others)
-                .submenu_max_height(px(320.))
-                .submenu_scrollable(true),
-        );
+        for (label, insert) in [
+            ("notes.runOtherTarget", false),
+            ("notes.insertOtherTarget", true),
+        ] {
+            let targets = others
+                .iter()
+                .map(|target| {
+                    action_item(
+                        target.label.clone(),
+                        code,
+                        language,
+                        Some(target.key.clone()),
+                        insert,
+                        idle && if insert {
+                            target.insert_available
+                                && (!multiline || target.multiline_insert_available)
+                        } else {
+                            target.available
+                        },
+                        handler,
+                    )
+                })
+                .collect();
+            items.push(
+                NyaMenuItem::submenu(t!(label), targets)
+                    .submenu_max_height(px(320.))
+                    .submenu_scrollable(true),
+            );
+        }
     }
     items
 }
 
-pub fn code_actions(
+fn run_tooltip(view: &RunbookView, language: &str) -> String {
+    if let Some(error) = &view.selected_error {
+        return error.clone();
+    }
+    let Some(target) = view
+        .selected_details
+        .as_ref()
+        .or(view.selected_label.as_ref())
+    else {
+        return t!("notes.runChooseTarget").to_string();
+    };
+    let interpreter = ScriptLanguage::parse(language)
+        .map(|language| match view.selected_environment {
+            Some(environment) => language.interpreter(environment).to_string(),
+            None if language == ScriptLanguage::Python => t!("notes.runPythonUnknown").to_string(),
+            None => language.interpreter(ScriptEnvironment::Posix).to_string(),
+        })
+        .unwrap_or_else(|| language.to_string());
+    format!(
+        "{}: {target}\n{}: {interpreter}\n{}\n{}",
+        t!("notes.runTarget"),
+        t!("notes.runInterpreter"),
+        t!("notes.runChildShell"),
+        t!("notes.runSendHint"),
+    )
+}
+
+fn code_actions(
     view: RunbookView,
     handler: RunbookHandler,
     palette: ThemePalette,
@@ -434,13 +500,19 @@ pub fn code_actions(
             .flex()
             .items_center()
             .gap_1()
-            .h(px(24.))
+            .w_full()
+            .pb_2()
+            .mb_3()
+            .border_b_1()
+            .border_color(rgb(palette.border).opacity(0.5))
+            .min_h(px(28.))
             .font_family(window.text_style().font_family.clone())
             .text_size(px(11.))
             .text_color(rgb(palette.text_muted))
             .child(
                 div()
-                    .max_w(px(70.))
+                    .flex_1()
+                    .min_w_0()
                     .truncate()
                     .mr_1()
                     .child(language.clone()),
@@ -450,57 +522,50 @@ pub fn code_actions(
                 div()
                     .flex()
                     .items_center()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(palette.border).opacity(0.5))
-                    .child(
-                        NyaButton::new(format!("note-run-{span}"), t!("notes.run"))
-                            .variant(NyaButtonVariant::Ghost)
-                            .compact()
-                            .height(px(22.))
-                            .radius(px(3.))
-                            .text_size(px(11.))
-                            .text_color(rgb(palette.text_muted))
-                            .disabled(!view.selected_available || view.pending.is_some())
-                            .tooltip(
-                                view.selected_error
-                                    .clone()
-                                    .or_else(|| view.selected_label.clone())
-                                    .unwrap_or_else(|| t!("notes.runChooseTarget").to_string()),
-                            )
-                            .on_click(move |_, w, cx| {
-                                run(
-                                    RunbookAction::Run {
-                                        code: run_code.clone(),
-                                        language: run_language.clone(),
-                                        target: run_target.clone(),
-                                        insert: false,
-                                    },
-                                    w,
-                                    cx,
-                                )
-                            }),
-                    )
                     .child(
                         div()
-                            .w(px(24.))
-                            .border_l_1()
-                            .border_color(rgb(palette.border).opacity(0.5))
+                            .debug_selector(move || format!("note-run-all-{span}"))
                             .child(
-                                NyaDropdownMenu::new(format!("note-run-target-{span}"))
-                                    .icon("icons/chevron-down.svg")
-                                    .icon_size(px(12.))
-                                    .tooltip(t!("notes.runTo"))
-                                    .max_width(px(480.))
-                                    .disabled(view.targets.is_empty() || view.pending.is_some())
-                                    .items_dynamic({
-                                        let view = view.clone();
-                                        let code = code.clone();
-                                        let language = language.clone();
-                                        let handler = handler.clone();
-                                        move |_, _| run_menu(&view, &code, &language, &handler)
+                                NyaButton::new(format!("note-run-{span}"), t!("notes.runAll"))
+                                    .icon("icons/play.svg")
+                                    .variant(NyaButtonVariant::Ghost)
+                                    .compact()
+                                    .height(px(22.))
+                                    .radius(px(3.))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.text_muted))
+                                    .disabled(!view.selected_available || view.pending.is_some())
+                                    .tooltip(run_tooltip(&view, &language))
+                                    .on_click(move |_, w, cx| {
+                                        run(
+                                            RunbookAction::Run {
+                                                code: run_code.clone(),
+                                                language: run_language.clone(),
+                                                target: run_target.clone(),
+                                                insert: false,
+                                            },
+                                            w,
+                                            cx,
+                                        )
                                     }),
                             ),
+                    )
+                    .child(
+                        div().w(px(24.)).child(
+                            NyaDropdownMenu::new(format!("note-run-target-{span}"))
+                                .icon("icons/chevron-down.svg")
+                                .icon_size(px(12.))
+                                .tooltip(t!("notes.runTo"))
+                                .max_width(px(480.))
+                                .disabled(view.targets.is_empty() || view.pending.is_some())
+                                .items_dynamic({
+                                    let view = view.clone();
+                                    let code = code.clone();
+                                    let language = language.clone();
+                                    let handler = handler.clone();
+                                    move |_, _| run_menu(&view, &code, &language, &handler)
+                                }),
+                        ),
                     ),
             );
         }
@@ -515,6 +580,133 @@ pub fn code_actions(
                 }),
         )
         .into_any_element()
+    })
+}
+
+/// The preview retains one selectable text block; decorations carry no text.
+pub fn code_presentation(
+    view: RunbookView,
+    handler: RunbookHandler,
+    palette: ThemePalette,
+) -> NyaCodeBlockPresenter {
+    let header = code_actions(view.clone(), handler.clone(), palette);
+    Arc::new(move |block, window, cx| {
+        let code = block.code();
+        let language = block.lang().unwrap_or_default();
+        let groups = ScriptLanguage::parse(&language)
+            .and_then(|language| match &view.command_groups {
+                Some(group) => group(language, &code),
+                None => nyaterm_core::terminal::script::commands::command_ranges(language, &code),
+            })
+            .unwrap_or_default();
+        let span = block.span.map(|span| span.start).unwrap_or_default();
+        let enabled = view.selected_available && view.pending.is_none();
+        let decorations = groups
+            .iter()
+            .map(|range| {
+                let start = range.start;
+                let focus = window
+                    .use_keyed_state(format!("note-command-focus-{span}-{start}"), cx, |_, cx| {
+                        cx.focus_handle()
+                    })
+                    .read(cx)
+                    .clone();
+                let focused = focus.contains_focused(window, cx);
+                let command = code[range.clone()].to_string();
+                let run = handler.clone();
+                let language = language.to_string();
+                let target = view.selected_key.clone();
+                let tooltip = run_tooltip(&view, &language);
+                NyaCodeBlockDecoration::new(
+                    range.clone(),
+                    div()
+                        .id(format!("note-command-{span}-{start}"))
+                        .debug_selector(move || format!("note-command-{span}-{start}"))
+                        .track_focus(&focus)
+                        .group("note-command")
+                        .size_full()
+                        .rounded(px(5.))
+                        .flex()
+                        .when(enabled && focused, |row| row.bg(rgb(palette.hover)))
+                        .when(enabled, |row| {
+                            row.hover(move |style| style.bg(rgb(palette.hover)))
+                        })
+                        .child(
+                            div()
+                                .w(px(28.))
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .child(
+                                    NyaIconButton::new(
+                                        format!("note-command-run-{span}-{start}"),
+                                        "icons/play.svg",
+                                    )
+                                    .size(px(20.))
+                                    .icon_size(px(12.))
+                                    .content(
+                                        gpui::svg()
+                                            .path("icons/play.svg")
+                                            .size(px(12.))
+                                            .text_color(rgb(if enabled && focused {
+                                                palette.accent
+                                            } else {
+                                                palette.text_muted
+                                            }))
+                                            .when(enabled, |icon| {
+                                                icon.group_hover("note-command", move |style| {
+                                                    style.text_color(rgb(palette.accent))
+                                                })
+                                            }),
+                                    )
+                                    .disabled(!enabled)
+                                    .tooltip(tooltip)
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            run(
+                                                RunbookAction::Run {
+                                                    code: command.clone(),
+                                                    language: language.clone(),
+                                                    target: target.clone(),
+                                                    insert: false,
+                                                },
+                                                w,
+                                                cx,
+                                            );
+                                        },
+                                    ),
+                                )
+                                .when(code[range.clone()].contains(['\r', '\n']), |gutter| {
+                                    gutter.child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w(px(1.))
+                                            .mb_1()
+                                            .bg(rgb(if enabled && focused {
+                                                palette.accent
+                                            } else {
+                                                palette.border
+                                            }))
+                                            .when(enabled, |line| {
+                                                line.group_hover("note-command", move |style| {
+                                                    style.bg(rgb(palette.accent))
+                                                })
+                                            }),
+                                    )
+                                }),
+                        ),
+                )
+            })
+            .collect();
+        Some(
+            NyaCodeBlockPresentation::new()
+                .with_header(header(block, window, cx))
+                .with_gutter_width(px(if groups.is_empty() { 0. } else { 28. }))
+                .with_decorations(decorations),
+        )
     })
 }
 

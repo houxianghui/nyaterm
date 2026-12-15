@@ -1,5 +1,6 @@
 pub(in crate::features) mod activity;
 mod approval_dialog;
+pub(crate) mod approval_notifications;
 mod discovery;
 mod http;
 pub(in crate::features) mod server;
@@ -36,6 +37,7 @@ pub(in crate::features) struct McpHostFeatureState {
         std::sync::Arc<std::sync::Mutex<HashMap<String, TerminalExecutionPolicy>>>,
     pub(in crate::features) capabilities: CapabilityRuntimeState,
     approval_dialog: approval_dialog::McpApprovalPresentation,
+    approval_notifications: approval_notifications::McpApprovalNotificationState,
     pub(in crate::features) activity: activity::McpActivityState,
     pub(in crate::features) background_tasks: tasks::BackgroundTaskPresentation,
 }
@@ -139,6 +141,7 @@ impl McpHostFeatureState {
                     ephemeral_generations: Default::default(),
                     capabilities: CapabilityRuntimeState::default(),
                     approval_dialog: Default::default(),
+                    approval_notifications: Default::default(),
                     activity: Default::default(),
                     background_tasks: Default::default(),
                 }
@@ -167,6 +170,7 @@ impl McpHostFeatureState {
             ephemeral_generations: Default::default(),
             capabilities: CapabilityRuntimeState::default(),
             approval_dialog: Default::default(),
+            approval_notifications: Default::default(),
             activity: Default::default(),
             background_tasks: Default::default(),
         }
@@ -321,6 +325,7 @@ impl NyaTermApp {
                                 .forget_owner(&generation);
                             this.mcp.capabilities.revoke_generation(&generation);
                             this.poll_terminal_executions(cx);
+                            this.schedule_mcp_approval_notification_sync(cx);
                             cx.notify();
                         }
                     })
@@ -348,8 +353,7 @@ impl NyaTermApp {
                 self.dispatch_capability_request(request, cx)
             }
             Some(McpApprovalOutcome::Denied(request)) => {
-                let assessment =
-                    nyaterm_core::capabilities::assess_tool_risk(&request.tool, &request.arguments);
+                let assessment = self.assess_capability_request_risk(&request);
                 self.record_mcp_audit(
                     &request,
                     assessment.as_ref(),
@@ -368,13 +372,13 @@ impl NyaTermApp {
             None => {}
         }
         self.defer_ai_panel_snapshot_flush(cx);
+        self.schedule_mcp_approval_notification_sync(cx);
         cx.notify();
     }
 
     fn handle_pending_mcp_cancel(&mut self, request_id: &str, cx: &mut Context<Self>) {
         for request in self.mcp.capabilities.request_cancelled(request_id) {
-            let assessment =
-                nyaterm_core::capabilities::assess_tool_risk(&request.tool, &request.arguments);
+            let assessment = self.assess_capability_request_risk(&request);
             self.record_mcp_audit(
                 &request,
                 assessment.as_ref(),
@@ -391,6 +395,7 @@ impl NyaTermApp {
             )));
         }
         self.poll_terminal_executions(cx);
+        self.schedule_mcp_approval_notification_sync(cx);
         cx.notify();
     }
 
@@ -402,8 +407,7 @@ impl NyaTermApp {
             .forget_owner(connection_id);
         self.mcp.capabilities.outputs.remove(connection_id);
         for request in self.mcp.capabilities.connection_disconnected(connection_id) {
-            let assessment =
-                nyaterm_core::capabilities::assess_tool_risk(&request.tool, &request.arguments);
+            let assessment = self.assess_capability_request_risk(&request);
             self.record_mcp_audit(
                 &request,
                 assessment.as_ref(),
@@ -420,6 +424,7 @@ impl NyaTermApp {
             )));
         }
         self.poll_terminal_executions(cx);
+        self.schedule_mcp_approval_notification_sync(cx);
         cx.notify();
     }
 
@@ -690,6 +695,7 @@ mod tests {
             request,
             approval: McpApprovalRequest {
                 request_id: "request-1".to_string(),
+                approval_instance_id: "approval-request-1".to_string(),
                 client: "fixture-client".to_string(),
                 capability: tool::SFTP_WRITE_TEXT.to_string(),
                 target: Some("session-1".to_string()),
@@ -721,6 +727,7 @@ mod tests {
             request,
             approval: McpApprovalRequest {
                 request_id: "request-2".to_string(),
+                approval_instance_id: "approval-request-2".to_string(),
                 client: "fixture-client".to_string(),
                 capability: tool::SFTP_DELETE.to_string(),
                 target: Some("session-1".to_string()),
@@ -750,6 +757,7 @@ mod tests {
             request,
             approval: McpApprovalRequest {
                 request_id: "request-denied".to_string(),
+                approval_instance_id: "approval-request-denied".to_string(),
                 client: "fixture-client".to_string(),
                 capability: tool::SFTP_WRITE_TEXT.to_string(),
                 target: Some("session-1".to_string()),
@@ -778,6 +786,7 @@ mod tests {
             request,
             approval: McpApprovalRequest {
                 request_id: "request-disconnect".to_string(),
+                approval_instance_id: "approval-request-disconnect".to_string(),
                 client: "fixture-client".to_string(),
                 capability: tool::SFTP_WRITE_TEXT.to_string(),
                 target: Some("session-1".to_string()),

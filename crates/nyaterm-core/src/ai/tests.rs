@@ -4,11 +4,18 @@ use super::{
     AI_AUDIT_MAX_LOGS, AI_HISTORY_MAX_MESSAGES, AI_HISTORY_MAX_SESSIONS,
     AI_REQUEST_USER_AGENT_DEFAULT, AiAction, AiAuditFile, AiAuditLog, AiChatRequest, AiContext,
     AiHistoryFile, AiMessage, AiMessageRole, AiMode, AiModelError, AiProviderCredential,
-    AiProviderKind, AiRequestOptions, AiSession, AiSettings, RiskLevel, agent_system_prompt,
-    build_agent_prompt, build_prompt, effective_ai_request_user_agent, extract_text_from_assistant,
-    genai_model_name, normalize_ai_settings, parse_model_output, redact_context,
-    resolve_request_model, system_prompt, trim_ai_audit, trim_ai_history,
+    AiProviderKind, AiRequestOptions, AiSession, AiSettings, ExternalMcpSettings, RiskLevel,
+    agent_system_prompt, build_agent_prompt, build_prompt, effective_ai_request_user_agent,
+    extract_text_from_assistant, genai_model_name, normalize_ai_settings, parse_model_output,
+    redact_context, resolve_request_model, system_prompt, trim_ai_audit, trim_ai_history,
 };
+#[test]
+fn external_mcp_system_notification_defaults_on_and_deserializes_missing_field() {
+    assert!(ExternalMcpSettings::default().system_notification);
+    let settings: ExternalMcpSettings = serde_json::from_str("{}").unwrap();
+    assert!(settings.system_notification);
+}
+
 #[test]
 fn provider_debug_output_redacts_api_keys() {
     let secret = "nya-ai-key-never-log";
@@ -61,6 +68,7 @@ fn trims_ai_history_to_session_and_message_limits() {
         });
         for message_idx in 0..10 {
             history.messages.push(AiMessage {
+                attachments: Vec::new(),
                 id: format!("m-{session_idx:03}-{message_idx:02}"),
                 session_id: session_id.clone(),
                 role: if message_idx % 2 == 0 {
@@ -332,6 +340,7 @@ pub(super) fn sample_ai_request(language: &str) -> AiChatRequest {
 pub(super) fn sample_ai_history() -> Vec<AiMessage> {
     vec![
         AiMessage {
+            attachments: Vec::new(),
             id: "m1".to_string(),
             session_id: "session-1".to_string(),
             role: AiMessageRole::User,
@@ -341,6 +350,7 @@ pub(super) fn sample_ai_history() -> Vec<AiMessage> {
             command_cards: vec![],
         },
         AiMessage {
+            attachments: Vec::new(),
             id: "m2".to_string(),
             session_id: "session-1".to_string(),
             role: AiMessageRole::Assistant,

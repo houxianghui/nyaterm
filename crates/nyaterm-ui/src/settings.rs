@@ -19,7 +19,8 @@ const DEFAULT_COMPACT_BREAKPOINT: f32 = 640.;
 const DEFAULT_WIDE_BREAKPOINT: f32 = 1024.;
 const COMPACT_SIDEBAR_WIDTH: f32 = 56.;
 const MEDIUM_SIDEBAR_WIDTH: f32 = 192.;
-const WIDE_SIDEBAR_WIDTH: f32 = 224.;
+const WIDE_SIDEBAR_WIDTH: f32 = 208.;
+const DEFAULT_CONTENT_MAX_WIDTH: f32 = 760.;
 
 #[derive(Clone, Debug)]
 pub struct NyaSettingsNavItem {
@@ -105,10 +106,14 @@ pub struct NyaSettingsLayout {
     id: SharedString,
     groups: Vec<NyaSettingsNavGroup>,
     active_item_id: SharedString,
+    active_title: Option<SharedString>,
+    sidebar_title: Option<SharedString>,
     content: AnyElement,
+    search_control: Option<AnyElement>,
     palette: ThemePalette,
     content_background: Option<Rgba>,
     viewport_width: Option<f32>,
+    content_max_width: f32,
     on_content_width_changed: Option<NyaSettingsContentWidthHandler>,
     content_scroll_handle: Option<ScrollHandle>,
     compact_breakpoint: f32,
@@ -128,10 +133,14 @@ impl NyaSettingsLayout {
             id: id.into(),
             groups: groups.into_iter().collect(),
             active_item_id: active_item_id.into(),
+            active_title: None,
+            sidebar_title: None,
             content: content.into_any_element(),
+            search_control: None,
             palette: theme_palette("github-dark"),
             content_background: None,
             viewport_width: None,
+            content_max_width: DEFAULT_CONTENT_MAX_WIDTH,
             on_content_width_changed: None,
             content_scroll_handle: None,
             compact_breakpoint: DEFAULT_COMPACT_BREAKPOINT,
@@ -139,6 +148,12 @@ impl NyaSettingsLayout {
             on_select: None,
             on_toggle_group: None,
         }
+    }
+
+    /// A single search input moves above the content in the compact layout.
+    pub fn search_control(mut self, search: impl IntoElement) -> Self {
+        self.search_control = Some(search.into_any_element());
+        self
     }
 
     pub fn palette(mut self, palette: ThemePalette) -> Self {
@@ -153,11 +168,63 @@ impl NyaSettingsLayout {
         self
     }
 
+    /// Optional page heading. Fork callers normally render their own heading,
+    /// so the title is hidden unless explicitly supplied.
+    pub fn active_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.active_title = Some(title.into());
+        self
+    }
+
+    /// Optional sidebar heading, hidden unless explicitly supplied.
+    pub fn sidebar_title(mut self, title: impl Into<SharedString>) -> Self {
+        self.sidebar_title = Some(title.into());
+        self
+    }
+
     /// Sets the available host width in logical pixels, including the sidebar.
     /// Embedded layouts should pass their pane width rather than the window width.
     pub fn viewport_width(mut self, width: f32) -> Self {
         self.viewport_width = Some(width);
         self
+    }
+
+    /// Maximum body width; wide editors can opt in without widening ordinary rows.
+    pub fn content_max_width(mut self, width: f32) -> Self {
+        self.content_max_width = width;
+        self
+    }
+
+    /// Align a full-width footer's actions with the body using the default breakpoints.
+    /// Compact panes retain the whole footer width so actions remain reachable.
+    pub fn aligned_footer(
+        viewport_width: f32,
+        content_max_width: f32,
+        content: impl IntoElement,
+    ) -> gpui::Div {
+        let compact = viewport_width < DEFAULT_COMPACT_BREAKPOINT;
+        let padding = if compact { 16. } else { 24. };
+        let sidebar = if compact {
+            0.
+        } else {
+            settings_sidebar_width(
+                viewport_width,
+                DEFAULT_COMPACT_BREAKPOINT,
+                DEFAULT_WIDE_BREAKPOINT,
+            )
+        };
+        div()
+            .w_full()
+            .min_w_0()
+            .pl(px(sidebar + padding))
+            .pr(px(padding))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(px(content_max_width))
+                    .mx_auto()
+                    .child(content),
+            )
     }
 
     /// Reports the laid-out body width after padding and the maximum-width cap.
@@ -208,14 +275,11 @@ impl RenderOnce for NyaSettingsLayout {
             .viewport_width
             .unwrap_or_else(|| f32::from(window.viewport_size().width));
         let compact = viewport_width < self.compact_breakpoint;
-        let wide = viewport_width >= self.wide_breakpoint;
-        let sidebar_width = if compact {
-            COMPACT_SIDEBAR_WIDTH
-        } else if wide {
-            WIDE_SIDEBAR_WIDTH
-        } else {
-            MEDIUM_SIDEBAR_WIDTH
-        };
+        let sidebar_width = settings_sidebar_width(
+            viewport_width,
+            self.compact_breakpoint,
+            self.wide_breakpoint,
+        );
         let palette = self.palette;
         let active_item_id = self.active_item_id.clone();
         let on_select = self.on_select.clone();
@@ -241,6 +305,11 @@ impl RenderOnce for NyaSettingsLayout {
                 )
             });
 
+        let (sidebar_search, content_search) = if compact {
+            (None, self.search_control)
+        } else {
+            (self.search_control, None)
+        };
         div()
             .id(self.id)
             .flex()
@@ -252,18 +321,43 @@ impl RenderOnce for NyaSettingsLayout {
                 palette,
                 sidebar_width,
                 compact,
+                sidebar_title: self.sidebar_title,
+                search_control: sidebar_search,
                 groups: self.groups,
                 active_item_id,
                 on_select,
                 on_toggle_group,
             }))
-            .child(settings_content_panel(
-                self.content_background.unwrap_or_else(|| rgb(palette.bg)),
-                compact,
-                wide,
-                content.into_any_element(),
-                self.content_scroll_handle,
-            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .when_some(content_search, |column, search| {
+                        column.child(div().flex_none().px_4().pt_3().pb_2().child(search))
+                    })
+                    .child(settings_content_panel(
+                        palette,
+                        self.content_background.unwrap_or_else(|| rgb(palette.bg)),
+                        compact,
+                        self.content_max_width,
+                        self.active_title,
+                        content.into_any_element(),
+                        self.content_scroll_handle,
+                    )),
+            )
+    }
+}
+
+fn settings_sidebar_width(width: f32, compact_breakpoint: f32, wide_breakpoint: f32) -> f32 {
+    if width < compact_breakpoint {
+        COMPACT_SIDEBAR_WIDTH
+    } else if width >= wide_breakpoint {
+        WIDE_SIDEBAR_WIDTH
+    } else {
+        MEDIUM_SIDEBAR_WIDTH
     }
 }
 
@@ -271,6 +365,8 @@ struct SettingsSidebarParams {
     palette: ThemePalette,
     sidebar_width: f32,
     compact: bool,
+    sidebar_title: Option<SharedString>,
+    search_control: Option<AnyElement>,
     groups: Vec<NyaSettingsNavGroup>,
     active_item_id: SharedString,
     on_select: Option<NyaSettingsSelectHandler>,
@@ -282,6 +378,8 @@ fn settings_sidebar(params: SettingsSidebarParams) -> impl IntoElement {
         palette,
         sidebar_width,
         compact,
+        sidebar_title,
+        search_control,
         groups,
         active_item_id,
         on_select,
@@ -297,6 +395,12 @@ fn settings_sidebar(params: SettingsSidebarParams) -> impl IntoElement {
         .border_r_1()
         .border_color(rgba((palette.border << 8) | 0xb3))
         .bg(rgba((palette.surface_elevated << 8) | 0x33))
+        .when_some(sidebar_title, |sidebar, title| {
+            sidebar.child(settings_sidebar_header(palette, compact, title))
+        })
+        .when_some(search_control, |sidebar, search| {
+            sidebar.child(div().flex_none().px_3().pt_3().child(search))
+        })
         .child(
             div()
                 .id(SharedString::from("settings-sidebar-scroll"))
@@ -317,6 +421,41 @@ fn settings_sidebar(params: SettingsSidebarParams) -> impl IntoElement {
                     .into_any_element()
                 })),
         )
+}
+
+fn settings_sidebar_header(
+    palette: ThemePalette,
+    compact: bool,
+    sidebar_title: SharedString,
+) -> impl IntoElement {
+    div()
+        .min_h(px(52.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .when(compact, |this| this.justify_center())
+        .when(!compact, |this| this.px_3())
+        .border_b_1()
+        .border_color(rgba((palette.border << 8) | 0xb3))
+        .child(
+            svg()
+                .size(px(20.))
+                .flex_none()
+                .path("icons/settings.svg")
+                .text_color(rgb(palette.primary)),
+        )
+        .when(!compact, |this| {
+            this.child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.text))
+                    .child(sidebar_title),
+            )
+        })
 }
 
 fn settings_nav_group(
@@ -340,12 +479,7 @@ fn settings_nav_group(
             let children = div()
                 .flex()
                 .flex_col()
-                .when(nested && !compact, |this| {
-                    this.ml_4()
-                        .pl_3()
-                        .border_l_1()
-                        .border_color(rgba((palette.border << 8) | 0xb3))
-                })
+                .when(nested && !compact, |this| this.pl_4())
                 .children(items.into_iter().map(|item| {
                     settings_nav_item(
                         palette,
@@ -377,9 +511,8 @@ fn group_header(
     Some(
         div()
             .id(SharedString::from(format!("settings-group-{id}")))
-            .mt_1()
-            .mb_1()
-            .h(px(40.))
+            .mt(px(2.))
+            .h(px(36.))
             .when(!compact, |this| this.px_3())
             .flex()
             .items_center()
@@ -390,6 +523,7 @@ fn group_header(
             .hover(move |this| this.bg(rgb(palette.hover)))
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -398,16 +532,19 @@ fn group_header(
                     .text_color(rgb(palette.text_muted))
                     .child(
                         svg()
-                            .size(px(18.))
+                            .size(px(16.))
+                            .flex_none()
                             .path(icon_path)
                             .text_color(rgb(palette.text_muted)),
                     )
-                    .when(!compact, |this| this.child(title.clone())),
+                    .when(!compact, |this| {
+                        this.child(div().truncate().child(title.clone()))
+                    }),
             )
             .when(!compact, |this| {
                 this.child(
                     svg()
-                        .size(px(18.))
+                        .size(px(16.))
                         .flex_none()
                         .path(if expanded {
                             "icons/chevron-down.svg"
@@ -417,10 +554,7 @@ fn group_header(
                         .text_color(rgb(palette.text_dimmed)),
                 )
             })
-            .when(compact, |this| {
-                let title = title.clone();
-                this.tooltip(move |window, cx| NyaTooltip::new(title.clone()).build(window, cx))
-            })
+            .tooltip(move |window, cx| NyaTooltip::new(title.clone()).build(window, cx))
             .on_click(move |_: &ClickEvent, window, cx| {
                 if let Some(on_toggle) = &on_toggle {
                     on_toggle(toggle_id.clone(), window, cx);
@@ -446,8 +580,8 @@ fn settings_nav_item(
 
     div()
         .id(item.id)
-        .mt(if nested { px(4.) } else { px(8.) })
-        .h(px(if nested { 34. } else { 40. }))
+        .mt(px(2.))
+        .h(px(if nested { 32. } else { 36. }))
         .when(!compact, |this| this.px_3())
         .flex()
         .items_center()
@@ -487,7 +621,7 @@ fn settings_nav_item(
         })
         .child(
             svg()
-                .size(px(if nested { 16. } else { 18. }))
+                .size(px(16.))
                 .flex_none()
                 .path(icon_path)
                 .text_color(if selected {
@@ -497,18 +631,9 @@ fn settings_nav_item(
                 }),
         )
         .when(!compact, |this| {
-            this.child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(label.clone()),
-            )
+            this.child(div().min_w_0().flex_1().truncate().child(label.clone()))
         })
-        .when(compact, |this| {
-            let label = label.clone();
-            this.tooltip(move |window, cx| NyaTooltip::new(label.clone()).build(window, cx))
-        })
+        .tooltip(move |window, cx| NyaTooltip::new(label.clone()).build(window, cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             if let Some(on_select) = &on_select {
                 on_select(item_id.clone(), window, cx);
@@ -517,9 +642,11 @@ fn settings_nav_item(
 }
 
 fn settings_content_panel(
+    palette: ThemePalette,
     background: Rgba,
     compact: bool,
-    wide: bool,
+    content_max_width: f32,
+    active_title: Option<SharedString>,
     content: AnyElement,
     scroll_handle: Option<ScrollHandle>,
 ) -> impl IntoElement {
@@ -528,47 +655,48 @@ fn settings_content_panel(
         .flex_1()
         .min_w_0()
         .min_h_0()
+        .relative()
+        .flex()
+        .flex_col()
         .overflow_hidden()
         .bg(background)
+        .text_color(rgb(palette.text))
+        .vertical_scrollbar(&handle)
         .child(
             div()
-                .size_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
+                .id(SharedString::from("settings-content-scroll"))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .when(compact, |this| this.px_4().py_4())
+                .when(!compact, |this| this.px_6().py_6())
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .vertical_scrollbar(&handle)
+                        .w_full()
+                        .min_w_0()
+                        .max_w(px(content_max_width))
+                        .mx_auto()
+                        .when_some(active_title, |column, active_title| {
+                            column.child(
+                                div()
+                                    .debug_selector(|| "settings-content-title".into())
+                                    .mb(px(20.))
+                                    .text_size(px(22.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(active_title),
+                            )
+                        })
                         .child(
                             div()
-                                .id(SharedString::from("settings-content-scroll"))
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&handle)
-                                .when(compact, |this| this.px_4().py_4())
-                                .when(!compact && !wide, |this| this.px_6().py_6())
-                                .when(wide, |this| this.px_8().py_8())
-                                .child(
-                                    div()
-                                        .debug_selector(|| "settings-content-body".into())
-                                        .w_full()
-                                        .min_w_0()
-                                        .flex_none()
-                                        .max_w(px(1024.))
-                                        .mx_auto()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(if compact { px(20.) } else { px(24.) })
-                                        .child(content),
-                                ),
+                                .debug_selector(|| "settings-content-body".into())
+                                .w_full()
+                                .min_w_0()
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .gap(px(crate::presentation::forms::SETTINGS_GROUP_GAP_PX))
+                                .child(content),
                         ),
                 ),
         )
@@ -585,7 +713,9 @@ mod tests {
 
     struct LayoutFixture {
         width: f32,
+        max_width: f32,
         measured_width: Rc<Cell<f32>>,
+        search: bool,
     }
 
     impl Render for LayoutFixture {
@@ -602,7 +732,18 @@ mod tests {
                     "models",
                     div().h(px(1200.)),
                 )
+                .when(self.search, |layout| {
+                    layout.search_control(
+                        div()
+                            .w_full()
+                            .h(px(32.))
+                            .debug_selector(|| "layout-search".into()),
+                    )
+                })
+                .active_title("Models")
+                .sidebar_title("Settings")
                 .viewport_width(self.width)
+                .content_max_width(self.max_width)
                 .on_content_width_changed(move |width, _, _| measured.set(width)),
             )
         }
@@ -614,20 +755,24 @@ mod tests {
         let measured_width = Rc::new(Cell::new(0.));
         let (fixture, cx) = cx.add_window_view(|_, _| LayoutFixture {
             width: 395.,
+            max_width: 760.,
             measured_width: measured_width.clone(),
+            search: false,
         });
         cx.simulate_resize(size(px(1800.), px(960.)));
-        for (width, sidebar, padding) in [
-            (395., 56., 32.),
-            (639., 56., 32.),
-            (640., 192., 48.),
-            (1023., 192., 48.),
-            (1024., 224., 64.),
-            (1600., 224., 64.),
-            (395., 56., 32.),
+        for (width, sidebar, padding, cap) in [
+            (395., 56., 32., 760.),
+            (639., 56., 32., 760.),
+            (640., 192., 48., 760.),
+            (1023., 192., 48., 760.),
+            (1024., 208., 48., 760.),
+            (1600., 208., 48., 760.),
+            (1600., 208., 48., 1024.),
+            (395., 56., 32., 760.),
         ] {
             fixture.update(cx, |fixture, cx| {
                 fixture.width = width;
+                fixture.max_width = cap;
                 cx.notify();
             });
             cx.update(|window, cx| {
@@ -636,17 +781,55 @@ mod tests {
             cx.run_until_parked();
             let nav = cx.debug_bounds("settings-sidebar").unwrap();
             let body = cx.debug_bounds("settings-content-body").unwrap();
-            let expected = (width - sidebar - padding).min(1024.);
+            let expected = (width - sidebar - padding).min(cap);
             assert_eq!(nav.size.width, px(sidebar), "host width {width}");
             assert_eq!(body.size.width, px(expected), "host width {width}");
             assert_eq!(measured_width.get(), expected);
-            assert!(body.left() >= nav.right());
+            assert_eq!(
+                body.left(),
+                nav.right() + px((width - sidebar - expected) / 2.)
+            );
+            let title = cx.debug_bounds("settings-content-title").unwrap();
+            assert_eq!(title.left(), body.left());
+            assert_eq!(title.right(), body.right());
             assert!(body.right() <= px(width));
             assert_eq!(
                 body.size.height,
                 px(1200.),
                 "body must retain its natural height"
             );
+        }
+    }
+    #[gpui::test]
+    fn search_moves_from_sidebar_to_content_above_the_compact_viewport(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (fixture, cx) = cx.add_window_view(|_, _| LayoutFixture {
+            width: 1280.,
+            max_width: 760.,
+            measured_width: Rc::new(Cell::new(0.)),
+            search: true,
+        });
+        for width in [1280., 640., 639., 395., 1280.] {
+            fixture.update(cx, |fixture, cx| {
+                fixture.width = width;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            let search = cx.debug_bounds("layout-search").unwrap();
+            let sidebar = cx.debug_bounds("settings-sidebar").unwrap();
+            let title = cx.debug_bounds("settings-content-title").unwrap();
+            assert_eq!(search.size.height, px(32.));
+            if width < 640. {
+                assert!(search.left() >= sidebar.right());
+                assert!(search.bottom() <= title.top());
+            } else {
+                assert!(search.left() >= sidebar.left());
+                assert!(search.right() <= sidebar.right());
+            }
+            assert!(search.right() <= px(width));
         }
     }
 }

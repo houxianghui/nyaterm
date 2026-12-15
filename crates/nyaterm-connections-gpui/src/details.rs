@@ -64,6 +64,26 @@ pub fn connection_detail_rows(
             copyable_value_detail_row("Android".into(), device.serial()),
             copyable_text_detail_row(t!("android.directory").into_owned(), directory),
         ],
+        nyaterm_core::ConnectionType::Et {
+            host,
+            port,
+            username,
+            et,
+            ..
+        } => vec![
+            copyable_text_detail_row(t!("savedConnections.host").to_string(), host),
+            copyable_value_detail_row("SSH".into(), port.to_string()),
+            copyable_text_detail_row(t!("savedConnections.user").to_string(), username),
+            copyable_text_detail_row(
+                t!("et.tcpHost").to_string(),
+                if et.tcp_host.is_empty() {
+                    host
+                } else {
+                    &et.tcp_host
+                },
+            ),
+            copyable_value_detail_row(t!("et.tcpPort").to_string(), et.tcp_port.to_string()),
+        ],
         nyaterm_core::ConnectionType::Mosh {
             host,
             port,
@@ -192,6 +212,21 @@ pub fn connection_detail_rows(
             }
             rows
         }
+        // A browser target is a URL, not host/port. Only the whole address is
+        // useful here, and it is copyable so it can be pasted elsewhere.
+        nyaterm_core::ConnectionType::Browser { url, username, .. } => {
+            let mut rows = vec![copyable_text_detail_row(
+                t!("savedConnections.address").to_string(),
+                url,
+            )];
+            if let Some(user) = non_empty_detail_value(username) {
+                rows.push(copyable_text_detail_row(
+                    t!("savedConnections.user").to_string(),
+                    &user,
+                ));
+            }
+            rows
+        }
     };
 
     if matches!(&connection.config, nyaterm_core::ConnectionType::Ssh { .. })
@@ -205,6 +240,15 @@ pub fn connection_detail_rows(
             ConnectionDetailRow::new(
                 t!("savedConnections.jumpHostChain").to_string(),
                 format_jump_host_chain(connection, all_connections),
+            )
+            .multiline(),
+        );
+    }
+    if !connection.tags.is_empty() {
+        rows.push(
+            ConnectionDetailRow::new(
+                t!("savedConnections.tags").to_string(),
+                connection.tags.join(" · "),
             )
             .multiline(),
         );
@@ -455,6 +499,23 @@ mod tests {
             for row in &rows {
                 assert!(summary.contains(&format!("{}: {}", row.label, row.value)));
             }
+
+            connection.tags = ["production", "上海数据库", "gpu", "critical"]
+                .map(str::to_string)
+                .to_vec();
+            let tagged_rows = super::connection_detail_rows(&connection, &HashMap::new());
+            assert_eq!(tagged_rows.len(), rows.len() + 1);
+            assert_eq!(&tagged_rows[..rows.len() - 1], &rows[..rows.len() - 1]);
+            assert_eq!(tagged_rows.last(), rows.last());
+            let tags = &tagged_rows[tagged_rows.len() - 2];
+            assert_eq!(tags.label, rust_i18n::t!("savedConnections.tags"));
+            assert_eq!(tags.value, "production · 上海数据库 · gpu · critical");
+            assert!(tags.multiline);
+            assert!(tags.copy_value.is_none());
+            assert!(
+                super::connection_share_text(&connection, &tagged_rows)
+                    .contains(&format!("{}: {}", tags.label, tags.value))
+            );
         }
     }
 

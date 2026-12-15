@@ -2,8 +2,6 @@ name: Main Snapshot
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
@@ -21,8 +19,8 @@ env:
 
 jobs:
   prepare:
-    name: Resolve and test main
-    runs-on: ubuntu-24.04
+    name: Resolve main and check release helpers
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
     outputs:
       main_sha: ${{ steps.metadata.outputs.main_sha }}
@@ -72,16 +70,8 @@ jobs:
           cache-key: main-snapshot-preflight
       - name: Install Linux system dependencies
         uses: ./.github/actions/install-linux-deps
-      - name: Test workspace
-        # Match CI's stack allowance for debug tests and catalog initialization.
-        env:
-          RUST_MIN_STACK: '16777216'
-        # Skip libtest harnesses: this fork's managed Windows endpoint blocks
-        # `target/debug/deps/<crate>-*.exe` executables, so the harnesses must
-        # build (cargo compiles them first) but their binaries cannot be spawned
-        # here. Workspace gates stay on the Rust workflow, whose Linux/macOS
-        # runners execute the same tests.
-        run: cargo test --workspace --locked --no-fail-fast --no-run
+      - name: Install minisign for signature tests
+        run: bash scripts/ci/install-minisign.sh
       - name: Test packaging and release helpers
         run: python scripts/ci/test_scripts.py
       - name: Check workflow syntax
@@ -91,139 +81,21 @@ jobs:
           -w /repo
           rhysd/actionlint:1.7.7
 
-  package:
-    name: Package ${{ matrix.label }}
+  test:
     needs: prepare
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { label: windows-x64, os: windows-2025, target: x86_64-pc-windows-msvc }
-          - { label: windows-arm64, os: windows-2025, target: aarch64-pc-windows-msvc }
-    steps:
-      - name: Checkout main commit
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.main_sha }}
-          persist-credentials: false
-      - name: Install Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Validate frozen package request
-        shell: bash
-        env:
-          SOURCE_SHA: ${{ needs.prepare.outputs.main_sha }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          python - <<'PY'
-          import os, re, subprocess, tomllib
-          sha = os.environ['SOURCE_SHA']
-          if not re.fullmatch('[0-9a-f]{40}', sha) or subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != sha:
-              raise SystemExit('package source must be the frozen checkout SHA')
-          version = tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version']
-          if version != os.environ['VERSION']:
-              raise SystemExit('invalid package version')
-          PY
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          targets: ${{ matrix.target }}
-          cache-key: main-snapshot-${{ matrix.target }}
-          cache-on-failure: 'true'
-          save-cache: always
-      - name: Install NSIS
-        shell: pwsh
-        run: ./scripts/ci/install-nsis.ps1
-      - name: Prepare bundled ConPTY
-        run: python scripts/release/prepare_conpty.py
-      - name: Package native application (Windows MSVC)
-        shell: pwsh
-        env:
-          NYATERM_ARTIFACT_VERSION: main-snapshot
-          NYATERM_GITHUB_GIST_CLIENT_ID: ${{ vars.NYATERM_GITHUB_GIST_CLIENT_ID }}
-          NYATERM_VERSION: ${{ needs.prepare.outputs.version }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          # Git Bash prepends Git's /usr/bin/link.exe, shadowing MSVC's linker.
-          # Preserve the PATH configured by ilammy/msvc-dev-cmd for Rust builds.
-          $linker = (Get-Command link.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-          if ($linker -notmatch '\\VC\\Tools\\MSVC\\[^\\]+\\bin\\HostX64\\(x64|arm64)\\link\.exe$') {
-            throw "Expected Visual Studio MSVC linker, got: $linker"
-          }
-          Write-Host "Using MSVC linker: $linker"
-          python scripts/release/package_native.py "$env:TARGET"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Verify Windows version information
-        shell: pwsh
-        run: >-
-          pwsh scripts/ci/verify-version.ps1
-          -ExePath target/native-package/NyaTerm-portable/NyaTerm.exe
-          -ExpectedCompany rangerhou -ExpectedProduct NyaTerm
-      - name: Verify native package
-        shell: bash
-        env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: >-
-          python scripts/release/verify_native_package.py
-          --target "${TARGET}" --version "${VERSION}"
-          --artifact-version main-snapshot --dist dist
-      # Run host tests even when the package contains ARM64 executables.
-      - name: Configure MSVC for host tests
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: amd64
-      - name: Test portable updater against packaged ZIP
-        shell: pwsh
-        env:
-          TARGET: ${{ matrix.target }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          $arch = if ($env:TARGET -eq 'aarch64-pc-windows-msvc') { 'arm64' } else { 'x64' }
-          $env:NYATERM_TEST_PORTABLE_ARCH = if ($arch -eq 'arm64') { 'aarch64' } else { 'x86_64' }
-          $env:NYATERM_TEST_PORTABLE_ARCHIVE = (Resolve-Path "dist/NyaTerm_main-snapshot_windows_${arch}_portable.zip").Path
-          cargo test -p nyaterm-updater --lib --locked portable_release_archive_round_trip -- --ignored
-      - name: Record package provenance
-        shell: bash
-        env:
-          SOURCE_SHA: ${{ needs.prepare.outputs.main_sha }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          python - <<'PY'
-          import json, os, subprocess, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path('scripts/release').resolve()))
-          import release_provenance
-          target = os.environ['TARGET']
-          value = release_provenance.record_v2(
-              Path('dist'), target, os.environ['SOURCE_SHA'], os.environ['VERSION'],
-              os.environ['GITHUB_RUN_ID'], artifact_version='main-snapshot',
-              compiler=subprocess.check_output(['rustc', '-Vv'], text=True).strip(),
-          )
-          records = Path('provenance')
-          records.mkdir(exist_ok=True)
-          (records / f'{target}-native.json').write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
-          PY
-      - name: Upload package provenance
-        uses: actions/upload-artifact@v4
-        with:
-          name: provenance-${{ matrix.label }}
-          path: provenance/*.json
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 7
-      - name: Upload package artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: main-snapshot-${{ matrix.label }}
-          path: dist/*
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/rust-tests.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.main_sha }}
+
+  package:
+    needs: [prepare, test]
+    uses: ./.github/workflows/native-package.yml
+    with:
+      source_sha: ${{ needs.prepare.outputs.main_sha }}
+      version: ${{ needs.prepare.outputs.version }}
+      artifact_version: main-snapshot
+      release_type: snapshot
+      artifact_prefix: main-snapshot
 
   publish:
     name: Publish main snapshot
@@ -264,27 +136,10 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           SOURCE_SHA: ${{ needs.prepare.outputs.main_sha }}
-        run: |
-          python - <<'PY'
-          import json, os, sys
-          from pathlib import Path
-          sys.path.insert(0, str(Path('scripts/release').resolve()))
-          import package_native
-          import release_provenance
-          records = Path('provenance')
-          expected_records = {f'{target}-native.json' for target in package_native.CI_TARGETS}
-          if {path.name for path in records.iterdir()} != expected_records:
-              raise SystemExit('incomplete or unexpected Windows snapshot provenance')
-          for target in package_native.CI_TARGETS:
-              actual = json.loads((records / f'{target}-native.json').read_text(encoding='utf-8'))
-              expected = release_provenance.record_v2(
-                  Path('release-assets'), target, os.environ['SOURCE_SHA'], os.environ['VERSION'],
-                  os.environ['GITHUB_RUN_ID'], artifact_version='main-snapshot',
-                  compiler=actual.get('compiler', ''),
-              )
-              if actual != expected:
-                  raise SystemExit(f'snapshot provenance mismatch for {target}')
-          PY
+        run: >-
+          python scripts/release/release_provenance.py verify
+          --dist release-assets --records provenance --version "$VERSION"
+          --source-sha "$SOURCE_SHA" --run-id "$GITHUB_RUN_ID" --artifact-version main-snapshot
       - name: Back up current snapshot
         env:
           GH_TOKEN: ${{ github.token }}

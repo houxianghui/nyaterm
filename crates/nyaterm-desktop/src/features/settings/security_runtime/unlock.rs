@@ -270,7 +270,7 @@ impl NyaTermApp {
         cx.notify();
     }
 
-    fn execute_security_unlock_action(
+    pub(super) fn execute_security_unlock_action(
         &mut self,
         action: SecurityUnlockAction,
         window: &mut Window,
@@ -301,8 +301,17 @@ impl NyaTermApp {
             SecurityUnlockAction::RevealPassword(id) => {
                 self.reveal_security_password(id, window, cx);
             }
+            SecurityUnlockAction::RevealAccountPassword {
+                editor_generation,
+                revision,
+            } => {
+                self.reveal_account_password_after_unlock((editor_generation, revision), cx);
+            }
             SecurityUnlockAction::CopyPassword(id) => {
                 self.copy_security_password(id, window, cx);
+            }
+            SecurityUnlockAction::SendPassword(request) => {
+                self.resume_security_password_send(request, cx);
             }
             SecurityUnlockAction::DeletePassword(id) => {
                 self.request_delete_security_password(id, window, cx);

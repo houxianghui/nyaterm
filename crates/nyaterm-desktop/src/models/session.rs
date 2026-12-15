@@ -3,6 +3,7 @@ use nyaterm_remote_desktop::{RdpSessionConfig, VncSessionConfig};
 use nyaterm_transport::{
     LocalSessionConfig, SerialSessionConfig, SshSessionConfig, TelnetSessionConfig,
 };
+use std::borrow::Cow;
 
 #[derive(Clone)]
 pub(crate) struct SessionRuntimeMetadata {
@@ -62,6 +63,31 @@ impl SessionRuntimeMetadata {
 pub(crate) struct StartupCommandRequest {
     pub(crate) command: String,
     pub(crate) delay_ms: u64,
+    pub(crate) origin: StartupCommandOrigin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupCommandOrigin {
+    Explicit,
+    /// The token is armed before waiting for SSH mode confirmation, so input
+    /// during that wait also cancels the automatic command.
+    InheritedDirectory {
+        input_token: Option<u64>,
+    },
+}
+
+impl StartupCommandRequest {
+    pub(crate) fn explicit(command: String, delay_ms: u64) -> Self {
+        Self {
+            command,
+            delay_ms,
+            origin: StartupCommandOrigin::Explicit,
+        }
+    }
+
+    pub(crate) fn is_directory_inheritance(&self) -> bool {
+        matches!(self.origin, StartupCommandOrigin::InheritedDirectory { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +125,7 @@ impl StartupCommandAction {
 #[derive(Clone)]
 pub(crate) enum SessionLaunchConfig {
     Mosh(Box<nyaterm_transport::mosh::MoshSessionConfig>),
+    Et(Box<nyaterm_transport::et::EtSessionConfig>),
     AdbShell(AndroidSessionConfig),
     AdbFiles(AndroidSessionConfig),
     AdbScreen(AndroidSessionConfig),
@@ -154,10 +181,57 @@ pub(crate) struct AndroidSessionConfig {
     pub device: nyaterm_core::models::android::AdbDeviceSelector,
     pub directory: String,
     pub screen: nyaterm_core::models::android::AndroidScreenSettings,
-    pub binding: nyaterm_android::adb::client::DeviceBinding,
-    pub client: nyaterm_android::adb::client::AdbClient,
+    pub access: AndroidSessionAccess,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Clone)]
+pub(crate) struct AdbSessionAccess {
+    pub binding: nyaterm_android::adb::client::DeviceBinding,
+    pub client: nyaterm_android::adb::client::AdbClient,
+}
+#[derive(Clone)]
+pub(crate) enum AndroidSessionAccess {
+    Adb(Box<AdbSessionAccess>),
+    Mtp(std::sync::Arc<nyaterm_files::mtp::MtpFileService>),
+    DetachedMtp { generation: u64 },
+}
+impl AndroidSessionConfig {
+    pub fn detach_mtp(&mut self) {
+        if self.is_mtp() {
+            self.access = AndroidSessionAccess::DetachedMtp {
+                generation: self.generation(),
+            };
+        }
+    }
+    pub fn adb(&self) -> Option<&AdbSessionAccess> {
+        if let AndroidSessionAccess::Adb(adb) = &self.access {
+            Some(adb.as_ref())
+        } else {
+            None
+        }
+    }
+    pub fn adb_mut(&mut self) -> Option<&mut AdbSessionAccess> {
+        if let AndroidSessionAccess::Adb(adb) = &mut self.access {
+            Some(adb.as_mut())
+        } else {
+            None
+        }
+    }
+    pub fn generation(&self) -> u64 {
+        match &self.access {
+            AndroidSessionAccess::Adb(adb) => adb.binding.generation,
+            AndroidSessionAccess::Mtp(service) => service.client.generation(),
+            AndroidSessionAccess::DetachedMtp { generation } => *generation,
+        }
+    }
+    pub fn is_mtp(&self) -> bool {
+        matches!(
+            self.access,
+            AndroidSessionAccess::Mtp(_) | AndroidSessionAccess::DetachedMtp { .. }
+        )
+    }
 }
 
 impl SessionLaunchConfig {
@@ -166,6 +240,8 @@ impl SessionLaunchConfig {
             (self, config),
             (Self::Local(_), ConnectionType::LocalTerminal { .. })
                 | (Self::Ssh(_), ConnectionType::Ssh { .. })
+                | (Self::Et(_), ConnectionType::Et { .. })
+                | (Self::Mosh(_), ConnectionType::Mosh { .. })
                 | (Self::Telnet(_), ConnectionType::Telnet { .. })
                 | (Self::Serial(_), ConnectionType::Serial { .. })
                 | (Self::Rdp(_), ConnectionType::Rdp { .. })
@@ -214,6 +290,7 @@ impl SessionLaunchConfig {
 
     pub(crate) fn encoding(&self) -> Option<&str> {
         match self {
+            Self::Et(config) => Some(&config.ssh.encoding),
             Self::Mosh(_) | Self::AdbShell(_) => Some("UTF-8"),
             Self::AdbFiles(_) | Self::AdbScreen(_) => None,
             Self::Local(config) => Some(&config.encoding),
@@ -243,7 +320,7 @@ pub(crate) enum QuickSwitchItem {
         endpoint: Option<(String, u16)>,
     },
     Connection {
-        connection: Box<SavedConnection>,
+        connection: std::sync::Arc<SavedConnection>,
         title: String,
         subtitle: String,
     },
@@ -321,18 +398,109 @@ impl QuickSwitchItem {
     }
 }
 
+pub(crate) const BRACKETED_PASTE_START: &str = "\x1b[200~";
+pub(crate) const BRACKETED_PASTE_END: &str = "\x1b[201~";
+
+/// Clipboard sources can include bracketed-paste framing as literal bytes.
+/// Remove every marker, not only an edge pair: a body end marker would
+/// otherwise terminate the wrapper early on the remote side. Newlines and
+/// ordinary text, including a trailing newline, are preserved.
+pub(crate) fn strip_bracketed_paste_markers(text: &str) -> Cow<'_, str> {
+    if !text.contains(BRACKETED_PASTE_START) && !text.contains(BRACKETED_PASTE_END) {
+        return Cow::Borrowed(text);
+    }
+    // Keep the output marker-free after every character. Deleting an inner
+    // marker can join two fragments into another marker; checking the output
+    // suffix catches it when its final character arrives. Fixed-size suffix
+    // checks keep deeply nested input linear without repeated full-text scans.
+    let mut cleaned = String::with_capacity(text.len());
+    for ch in text.chars() {
+        cleaned.push(ch);
+        if ch == '~' {
+            if cleaned.ends_with(BRACKETED_PASTE_START) {
+                cleaned.truncate(cleaned.len() - BRACKETED_PASTE_START.len());
+            } else if cleaned.ends_with(BRACKETED_PASTE_END) {
+                cleaned.truncate(cleaned.len() - BRACKETED_PASTE_END.len());
+            }
+        }
+    }
+    Cow::Owned(cleaned)
+}
+
 pub(crate) fn normalize_paste_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-pub(crate) fn is_multi_line_paste(text: &str) -> bool {
-    normalize_paste_newlines(text).contains('\n')
-}
-
 #[cfg(test)]
 mod tests {
-    use super::SessionLaunchConfig;
+    use super::{
+        BRACKETED_PASTE_END, BRACKETED_PASTE_START, SessionLaunchConfig,
+        strip_bracketed_paste_markers,
+    };
     use nyaterm_transport::SshSessionConfig;
+
+    #[test]
+    fn bracketed_paste_markers_are_stripped_from_pasted_text() {
+        assert_eq!(
+            strip_bracketed_paste_markers("\x1b[200~one\n二\x1b[201~"),
+            "one\n二"
+        );
+        assert_eq!(
+            strip_bracketed_paste_markers("\x1b[200~ls\x1b[201~\r\n"),
+            "ls\r\n"
+        );
+        assert_eq!(
+            strip_bracketed_paste_markers("\x1b[200~only start"),
+            "only start"
+        );
+        assert_eq!(
+            strip_bracketed_paste_markers("only end\x1b[201~"),
+            "only end"
+        );
+        assert_eq!(
+            strip_bracketed_paste_markers("\x1b[200~\x1b[200~nested\x1b[201~\x1b[201~"),
+            "nested"
+        );
+        assert_eq!(strip_bracketed_paste_markers("\x1b[200~\x1b[201~"), "");
+        assert_eq!(strip_bracketed_paste_markers("plain"), "plain");
+        assert_eq!(
+            strip_bracketed_paste_markers("prefix \x1b[200~middle\x1b[201~ suffix"),
+            "prefix middle suffix"
+        );
+    }
+
+    #[test]
+    fn bracketed_paste_stripping_removes_markers_reconstructed_at_every_split() {
+        for outer in [BRACKETED_PASTE_START, BRACKETED_PASTE_END] {
+            for inner in [BRACKETED_PASTE_START, BRACKETED_PASTE_END] {
+                for split in 1..outer.len() {
+                    let text = format!("前{}{}{}后\r\n", &outer[..split], inner, &outer[split..]);
+                    let cleaned = strip_bracketed_paste_markers(&text);
+                    assert_eq!(cleaned, "前后\r\n", "split {split}, input {text:?}");
+                    assert_eq!(strip_bracketed_paste_markers(&cleaned), cleaned);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bracketed_paste_stripping_handles_deeply_embedded_markers() {
+        let text = format!(
+            "{}{}{}",
+            "\x1b[20".repeat(16_384),
+            BRACKETED_PASTE_END,
+            "1~".repeat(16_384),
+        );
+        assert!(strip_bracketed_paste_markers(&text).is_empty());
+    }
+
+    #[test]
+    fn bracketed_paste_stripping_preserves_other_escapes_and_partial_markers() {
+        let text = "前\x1b[31m红\x1b[0m\r\n\x1b[200\x1b[201\\x1b[201~后";
+        assert_eq!(strip_bracketed_paste_markers(text), text);
+        let framed = format!("{BRACKETED_PASTE_START}{text}{BRACKETED_PASTE_END}");
+        assert_eq!(strip_bracketed_paste_markers(&framed), text);
+    }
 
     #[test]
     fn reconnect_cwd_is_only_reused_for_the_same_remote_login() {

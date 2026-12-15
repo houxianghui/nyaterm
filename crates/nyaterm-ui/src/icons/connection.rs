@@ -121,6 +121,7 @@ const SYSTEM_ICONS: &[(&str, IconDef)] = &[
     ("apple", IconDef::full_color("color/os/apple.svg")),
     ("android", IconDef::full_color("color/os/android.svg")),
     ("linux", IconDef::full_color("color/os/linux.svg")),
+    ("fnos", IconDef::full_color("color/os/fnos.svg")),
     ("ubuntu", IconDef::full_color("color/os/ubuntu.svg")),
     ("debian", IconDef::full_color("color/os/debian.svg")),
     ("centos", IconDef::full_color("color/os/centos.svg")),
@@ -169,6 +170,7 @@ const PROTOCOL_ICONS: &[(&str, IconDef)] = &[
     ("vnc", IconDef::mono("icons/conn/vnc.svg", 0xfb7185)),
     ("spice", IconDef::mono("icons/conn/spice.svg", 0xf59e0b)),
     ("ftp", IconDef::mono("icons/conn/ftp.svg", 0xfeb50a)),
+    ("browser", IconDef::mono("icons/conn/browser.svg", 0x38bdf8)),
 ];
 
 /// Keys the GPUI build has written that the old app never had. They are not
@@ -250,6 +252,7 @@ pub fn default_connection_icon_for_kind(kind: &str) -> IconDef {
         "VNC" => "vnc",
         "SPICE" => "spice",
         "FTP" => "ftp",
+        "Browser" => "browser",
         "ADB" => "android",
         _ => DEFAULT_CONNECTION_ICON,
     };
@@ -387,6 +390,7 @@ mod tests {
             "nixos",
             "gentoo",
             "raspberrypi",
+            "fnos",
         ];
         let mut paths: Vec<_> = distros
             .iter()
@@ -418,7 +422,7 @@ mod tests {
     fn unknown_and_empty_keys_fall_back_by_kind() {
         let mut paths = Vec::new();
         for kind in [
-            "SSH", "Local", "Telnet", "Serial", "RDP", "VNC", "FTP", "ADB",
+            "SSH", "Local", "Telnet", "Serial", "RDP", "VNC", "FTP", "ADB", "Browser",
         ] {
             let default = default_connection_icon_for_kind(kind);
             for key in [None, Some(""), Some("   "), Some("nonsense")] {
@@ -484,7 +488,7 @@ mod tests {
     #[test]
     fn every_protocol_default_has_one_matching_picker_option() {
         for kind in [
-            "SSH", "Local", "Telnet", "Serial", "RDP", "VNC", "FTP", "ADB",
+            "SSH", "Local", "Telnet", "Serial", "RDP", "VNC", "FTP", "ADB", "Browser",
         ] {
             let default = resolve_connection_icon(None, kind);
             let matching_options = CONNECTION_ICON_OPTIONS
@@ -500,5 +504,12 @@ mod tests {
                 "explicit protocol icons must survive switching protocols"
             );
         }
+        // The browser kind's label is mixed case, so it is not covered by the
+        // uppercase form above; check it against its own label.
+        assert_eq!(
+            resolve_connection_icon(Some("browser"), "SSH"),
+            resolve_connection_icon(None, "Browser"),
+            "explicit protocol icons must survive switching protocols"
+        );
     }
 }

@@ -1,10 +1,11 @@
+use crate::features::view_widgets::dialogs::ConfirmationOptions;
 use rust_i18n::t;
 
 use gpui::{Context, KeyDownEvent, MouseDownEvent, Window};
 
-use super::super::transfer_widgets::transfer_job_title;
 use super::helpers::transfer_job_local_target_path;
 use crate::features::NyaTermApp;
+use crate::features::pages::transfers::confirmations::transfer_record_body;
 
 impl NyaTermApp {
     pub(in crate::features) fn select_transfer_job(
@@ -75,16 +76,15 @@ impl NyaTermApp {
             cx.notify();
             return;
         };
-        let title = transfer_job_title(&job.kind);
-        let description = t!("fileTransfer.deleteConfirmDesc", name = title).to_string();
+        let description = transfer_record_body(job);
         self.transfer.select_transfer_job_id(&job_id);
         self.defer_transfer_panel_snapshot_flush(cx);
-        self.open_confirm_dialog(
+        self.open_structured_confirm_dialog(
             (
                 t!("fileTransfer.deleteConfirmTitle").to_string(),
                 description,
-                t!("fileTransfer.delete").to_string(),
-                true,
+                t!("fileTransfer.removeRecord").to_string(),
+                ConfirmationOptions::default_action(false),
                 move |app, _, cx| {
                     let removed = app.transfer.delete_transfer_job(&job_id);
                     app.shell.set_status(if removed {

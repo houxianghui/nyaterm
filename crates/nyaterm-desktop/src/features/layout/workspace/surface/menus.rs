@@ -68,11 +68,13 @@ fn new_session_connection_protocol(connection: &SavedConnection) -> &'static str
         ConnectionType::Serial { .. } => "serial",
         ConnectionType::Rdp { .. } => "rdp",
         ConnectionType::Ssh { .. } => "ssh",
+        ConnectionType::Et { .. } => "et",
         ConnectionType::Mosh { .. } => "mosh",
         ConnectionType::Vnc { .. } => "vnc",
         ConnectionType::Spice { .. } => "spice",
         ConnectionType::Adb { .. } => "adb",
         ConnectionType::Ftp { .. } => "ftp",
+        ConnectionType::Browser { .. } => "browser",
     }
 }
 
@@ -349,6 +351,24 @@ impl NyaTermApp {
                         );
                         continue;
                     }
+                    crate::models::WorkspaceTabId::Browser(id) => {
+                        let title = self.browser_tab_title(&id);
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("open-browser-{id}")))
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .child(title)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.activate_workspace_tab(&key, cx);
+                                    app.shell.close_root_menus();
+                                    app.focus_active_workspace_surface(window, cx);
+                                })),
+                        );
+                        continue;
+                    }
                     crate::models::WorkspaceTabId::Session(_) => {}
                 }
                 let Some(session) = self.session.session_info(&key) else {
@@ -381,6 +401,7 @@ impl NyaTermApp {
                     || match session.kind {
                         nyaterm_transport::SessionKind::LocalPty => "Local",
                         nyaterm_transport::SessionKind::Ssh => "SSH",
+                        nyaterm_transport::SessionKind::Et => "ET",
                         nyaterm_transport::SessionKind::Mosh => "Mosh",
                         nyaterm_transport::SessionKind::Telnet => "Telnet",
                         nyaterm_transport::SessionKind::Serial => "Serial",
@@ -653,16 +674,6 @@ impl NyaTermApp {
                             .text_color(rgb(palette.text))
                             .child(new_session_label),
                     ),
-            )
-            .child(
-                nyaterm_ui::NyaButton::new(
-                    format!("spice-open-file-{menu_id_suffix}"),
-                    t!("spice.openFile"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.close_new_session_menu(cx);
-                    this.prompt_spice_connection_file(cx);
-                })),
             )
             .child(all_sessions_popover);
 

@@ -24,9 +24,6 @@ impl NyaTermApp {
         {
             self.record_native_control_audit("request_user_input", false, cx);
         }
-        if let Some(view) = self.ai.native_run_view() {
-            self.forget_text_inputs(&format!("ai.agent-answer.{}.", view.run_id));
-        }
         self.mcp
             .capabilities
             .terminal_executions
@@ -123,6 +120,16 @@ impl NyaTermApp {
             .and_then(|id| self.session.metadata(id))
             .and_then(|metadata| metadata.source_connection_id.clone());
 
+        let (user_message_id, attachments) =
+            match self.ai.prepare_attachment_submission(&request_prompt) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.ai.reject_chat_start(error, true);
+                    self.defer_ai_panel_snapshot_flush(cx);
+                    return;
+                }
+            };
+
         let source_label = prepared_request
             .as_ref()
             .map(|request| request.source_label.clone());
@@ -142,11 +149,12 @@ impl NyaTermApp {
             model_name: None,
             default_target_session_id: target_session_id.clone(),
             existing_external_session_id: None,
-            attachments: Vec::new(),
+            attachments,
             action,
             user_input: request_prompt.clone(),
             context,
             options: nyaterm_core::AiRequestOptions {
+                user_message_id,
                 language: crate::i18n::normalize_locale(&self.settings.summary().language)
                     .into_owned(),
                 ..Default::default()
@@ -188,6 +196,12 @@ impl NyaTermApp {
         };
         let before = self.ai_header_presentation();
         let store = self.store_blocking_client();
+        let previous_messages = self
+            .ai
+            .chat_messages()
+            .iter()
+            .map(|message| message.as_ref().clone())
+            .collect::<Vec<_>>();
         let launch = self.ai.begin_chat_request_with_language(
             request_prompt,
             mode.clone(),
@@ -195,7 +209,7 @@ impl NyaTermApp {
             request.options.language.clone(),
         );
         self.reset_text_input("ai.chat.prompt", "", cx);
-        let mut agent_history = None;
+        let mut agent_history = Some(previous_messages);
         if request.mode == AiMode::Agent && request.agent_kind == AiAgentKind::Nyaterm {
             self.ai.begin_native_run(request.clone());
             request.options.agent_context = self.ai.native_request_context();
@@ -605,6 +619,7 @@ impl NyaTermApp {
         let metadata = session_id.and_then(|session_id| self.session.metadata(session_id));
         let ssh = match metadata.map(|metadata| &metadata.launch_config) {
             Some(SessionLaunchConfig::Ssh(config)) => Some(config.as_ref()),
+            Some(SessionLaunchConfig::Et(config)) => Some(&config.ssh),
             Some(SessionLaunchConfig::Mosh(config)) => Some(&config.ssh),
             _ if session_id == self.session.active_id() => self.session.active_ssh_config(),
             _ => None,
@@ -751,6 +766,7 @@ impl NyaTermApp {
             AiChatWorkerEvent::Delta { .. } | AiChatWorkerEvent::AgentToolCallDelta { .. }
         );
         let before = self.ai_header_presentation();
+        let pending_before = (!stream_event).then(|| self.workspace_pending_count());
         let Some(scope) = self.ai.scope_for_ai_session(event.session_id()) else {
             return;
         };
@@ -758,6 +774,9 @@ impl NyaTermApp {
         self.ai.switch_scope(&scope);
         let dirty = self.ai.chat_event_is_wanted() && self.apply_ai_chat_event(event, cx);
         self.ai.switch_scope(&visible_scope);
+        if pending_before.is_some_and(|before| before != self.workspace_pending_count()) {
+            cx.notify();
+        }
         if dirty && scope == visible_scope {
             if stream_event {
                 self.schedule_ai_stream_refresh(cx);
@@ -857,6 +876,17 @@ impl NyaTermApp {
                         },
                         effect.succeeded,
                     );
+                    if !effect.succeeded
+                        && self.ai.active_scope_key()
+                            == self
+                                .session
+                                .active_id()
+                                .map(|id| format!("terminal:{id}"))
+                                .unwrap_or_else(|| "unbound:".into())
+                    {
+                        let draft = self.ai.chat_prompt_draft().to_owned();
+                        self.reset_text_input("ai.chat.prompt", &draft, cx);
+                    }
                     if effect.clear_prompt_input
                         && self.ai.active_scope_key()
                             == self

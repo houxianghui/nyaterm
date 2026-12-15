@@ -32,6 +32,7 @@ pub(crate) fn docker_containers_panel(
     cx: &mut Context<RemoteMonitorPanel>,
 ) -> impl IntoElement {
     let DockerRenderContext {
+        guard: _,
         palette,
         ref labels,
         ..
@@ -142,6 +143,7 @@ fn docker_container_row(
     cx: &mut Context<RemoteMonitorPanel>,
 ) -> impl IntoElement {
     let DockerRenderContext {
+        guard,
         palette,
         ref labels,
         ..
@@ -156,7 +158,7 @@ fn docker_container_row(
     let short = compact_id(&container.id);
     let row_id = format!("docker-container-{short}");
 
-    docker_list_row(palette, has_next, 28.)
+    docker_list_row(palette, has_next, 28., context.metrics)
         .id(SharedString::from(row_id.clone()))
         .debug_selector({
             let row_id = row_id.clone();
@@ -179,7 +181,7 @@ fn docker_container_row(
             container.name.clone(),
             container.image.clone(),
         ))
-        .on_click(cx.listener(move |panel, _, window, cx| {
+        .on_click(guard.listener(cx, move |panel, _, window, cx| {
             {
                 panel.dispatch(RemoteMonitorAction::CloseContainerMenu, cx);
                 panel.dispatch_in(
@@ -197,7 +199,7 @@ fn docker_container_row(
                         format!("docker-menu-toggle-{short}"),
                         "icons/session/more.svg",
                         t!("dockerManager.moreActions").to_string(),
-                        cx.listener(move |panel, _, _, cx| {
+                        guard.listener(cx, move |panel, _, _, cx| {
                             {
                                 cx.stop_propagation();
                                 panel.dispatch(
@@ -232,9 +234,11 @@ fn docker_container_action_menu(
     cx: &mut Context<RemoteMonitorPanel>,
 ) -> impl IntoElement {
     let DockerRenderContext {
+        guard,
         palette,
         menu_bg,
         labels,
+        ..
     } = context;
     let short = compact_id(&container_id);
     let logs_id = container_id.clone();
@@ -266,7 +270,7 @@ fn docker_container_action_menu(
             format!("docker-menu-logs-{short}"),
             labels.logs.clone(),
             false,
-            cx.listener(move |panel, _, _, cx| {
+            guard.listener(cx, move |panel, _, _, cx| {
                 {
                     panel.dispatch(RemoteMonitorAction::CloseContainerMenu, cx);
                     panel.dispatch(RemoteMonitorAction::ContainerLogs(logs_id.clone()), cx);
@@ -278,7 +282,7 @@ fn docker_container_action_menu(
             format!("docker-menu-enter-{short}"),
             labels.enter.clone(),
             !running,
-            cx.listener(move |panel, _, _, cx| {
+            guard.listener(cx, move |panel, _, _, cx| {
                 {
                     panel.dispatch(RemoteMonitorAction::CloseContainerMenu, cx);
                     panel.dispatch(RemoteMonitorAction::ContainerTerminal(enter_id.clone()), cx);
@@ -291,7 +295,7 @@ fn docker_container_action_menu(
             format!("docker-menu-start-{short}"),
             labels.start.clone(),
             !can_start,
-            cx.listener(move |panel, _, window, cx| {
+            guard.listener(cx, move |panel, _, window, cx| {
                 {
                     panel.dispatch(RemoteMonitorAction::CloseContainerMenu, cx);
                     panel.dispatch_in(
@@ -307,7 +311,7 @@ fn docker_container_action_menu(
             format!("docker-menu-stop-{short}"),
             labels.stop.clone(),
             !can_stop,
-            cx.listener(move |panel, _, window, cx| {
+            guard.listener(cx, move |panel, _, window, cx| {
                 {
                     panel.dispatch(RemoteMonitorAction::CloseContainerMenu, cx);
                     panel.dispatch_in(
@@ -323,7 +327,7 @@ fn docker_container_action_menu(
             format!("docker-menu-restart-{short}"),
             labels.restart.clone(),
             false,
-            cx.listener(move |panel, _, window, cx| {
+            guard.listener(cx, move |panel, _, window, cx| {
                 {
                     panel.dispatch(RemoteMonitorAction::CloseContainerMenu, cx);
                     panel.dispatch_in(
@@ -340,7 +344,7 @@ fn docker_container_action_menu(
             format!("docker-menu-kill-{short}"),
             labels.kill.clone(),
             !running,
-            cx.listener({
+            guard.listener(cx, {
                 let kill_labels = labels.clone();
                 move |panel, _, window, cx| {
                     {
@@ -371,7 +375,7 @@ fn docker_container_action_menu(
             format!("docker-menu-remove-{short}"),
             labels.delete.clone(),
             false,
-            cx.listener({
+            guard.listener(cx, {
                 let remove_labels = labels.clone();
                 move |panel, _, window, cx| {
                     {

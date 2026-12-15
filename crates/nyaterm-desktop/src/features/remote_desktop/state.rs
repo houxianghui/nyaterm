@@ -63,6 +63,16 @@ pub(in crate::features) struct RemoteDesktopFeatureState {
     /// pointer move. Separates pointer responsiveness from the 100 ms
     /// maintenance cadence so a trailing move never waits a full tick.
     pub(super) pointer_flush_scheduled: bool,
+    /// Wall clock of the suspend notification, consumed by resume.
+    pub(super) suspended_at: Option<std::time::SystemTime>,
+    /// Monotonic clock at suspend. Linux's `CLOCK_MONOTONIC` stops while the
+    /// machine sleeps, so the wall-clock minus monotonic gap distinguishes a
+    /// real sleep from a canceled suspend that only delayed the freeze.
+    pub(super) suspended_monotonic: Option<Instant>,
+    /// Wall clock of the previous maintenance pass. A large gap without a
+    /// suspend notification means the platform never delivered one, so resume
+    /// recovery is synthesized from it.
+    pub(super) last_power_check: Option<std::time::SystemTime>,
     #[cfg(windows)]
     pub(super) native_shutting_down: bool,
 }
@@ -123,6 +133,8 @@ pub(super) struct RemoteDesktopSessionState {
         Option<(nyaterm_remote_desktop::VncServerKeyRequest, Option<String>)>,
     pub(super) vnc_trust_previous: Option<String>,
     pub(super) error: Option<RemoteDesktopError>,
+    /// Whether the raw protocol detail is expanded in the connection-failed view.
+    pub(super) error_details_open: bool,
     pub(super) capability: Option<RdpCapability>,
     pub(super) server_capabilities: Option<RdpServerCapabilities>,
     pub(super) vnc_server_capabilities: Option<VncServerCapabilities>,
@@ -150,10 +162,28 @@ pub(super) struct RemoteDesktopSessionState {
     pub(super) deferred_start: Option<(RdpSessionConfig, Instant)>,
     pub(super) reconnect_attempts: u32,
     pub(super) reconnect_at: Option<Instant>,
+    /// View state captured when the OS suspended. Resume uses it to decide
+    /// between a probe and a full rebuild.
+    pub(super) pre_suspend_state: Option<RemoteDesktopViewState>,
+    /// Reconnect deadline from before suspend. A canceled suspend restores it
+    /// instead of immediately restarting an attempt that was already scheduled.
+    pub(super) pre_suspend_reconnect_at: Option<Instant>,
+    /// After a short sleep a live session must produce fresh protocol output
+    /// before this deadline or its backend is rebuilt.
+    pub(super) resume_probe_at: Option<Instant>,
+    /// The pending reconnect deadline was re-armed by resume, so its restart
+    /// must keep an existing fullscreen window instead of unwinding it.
+    pub(super) resume_reconnect: bool,
     #[cfg(windows)]
     pub(super) native_rdp_config: Option<RdpSessionConfig>,
     #[cfg(windows)]
     pub(super) native_rdp: Option<nyaterm_windows_rdp::NativeRdpControl>,
+    /// The ActiveX transport connected and the remote surface is operable.
+    /// Servers such as xrdp finish the login inside the remote session and
+    /// never report OnLoginComplete, so this arrives without a `Connected`
+    /// transition and the connecting overlay must stop covering the desktop.
+    #[cfg(windows)]
+    pub(super) native_surface_ready: bool,
 }
 
 impl Default for RemoteDesktopSessionState {
@@ -179,6 +209,7 @@ impl Default for RemoteDesktopSessionState {
             vnc_key_request: None,
             vnc_trust_previous: None,
             error: None,
+            error_details_open: false,
             capability: None,
             server_capabilities: None,
             vnc_server_capabilities: None,
@@ -199,10 +230,16 @@ impl Default for RemoteDesktopSessionState {
             deferred_start: None,
             reconnect_attempts: 0,
             reconnect_at: None,
+            pre_suspend_state: None,
+            pre_suspend_reconnect_at: None,
+            resume_probe_at: None,
+            resume_reconnect: false,
             #[cfg(windows)]
             native_rdp_config: None,
             #[cfg(windows)]
             native_rdp: None,
+            #[cfg(windows)]
+            native_surface_ready: false,
         }
     }
 }
@@ -401,6 +438,9 @@ impl RemoteDesktopFeatureState {
             wake_rx: Some(wake_rx),
             periodic_clock_armed: false,
             pointer_flush_scheduled: false,
+            suspended_at: None,
+            suspended_monotonic: None,
+            last_power_check: None,
             #[cfg(windows)]
             native_shutting_down: false,
         }

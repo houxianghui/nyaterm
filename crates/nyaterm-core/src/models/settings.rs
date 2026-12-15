@@ -468,6 +468,11 @@ pub struct AppSettingsSummary {
     /// Use the intense default foreground for bold cells without an explicit ANSI color.
     #[serde(default)]
     pub bold_default_foreground: bool,
+    /// Thinner macOS glyph strokes without the system's stroke dilation;
+    /// antialiasing remains enabled. Device-local rendering concern;
+    /// only applied on macOS and excluded from cloud-synced preferences.
+    #[serde(default)]
+    pub font_smoothing: bool,
     pub x11_display: String,
     #[serde(default)]
     pub x11_mode: crate::x11::X11Mode,
@@ -496,6 +501,8 @@ pub struct AppSettingsSummary {
     pub terminal_paste_image_as_path: bool,
     #[serde(default)]
     pub terminal_reconnect_restore_cwd: bool,
+    #[serde(default)]
+    pub terminal_duplicate_inherit_cwd: bool,
     /// After a serial reconnect succeeds, send one Enter so consoles that only
     /// print a prompt on input come straight back to the command line.
     #[serde(default = "default_serial_reconnect_send_enter")]
@@ -852,6 +859,7 @@ impl Default for AppSettingsSummary {
             terminal_font_weight: default_terminal_font_weight(),
             terminal_font_weight_bold: default_terminal_font_weight_bold(),
             bold_default_foreground: false,
+            font_smoothing: false,
             x11_display: String::new(),
             x11_mode: Default::default(),
             x11_clipboard: false,
@@ -870,6 +878,7 @@ impl Default for AppSettingsSummary {
             terminal_show_multi_line_paste_dialog: true,
             terminal_paste_image_as_path: true,
             terminal_reconnect_restore_cwd: false,
+            terminal_duplicate_inherit_cwd: false,
             terminal_serial_reconnect_send_enter: default_serial_reconnect_send_enter(),
             terminal_low_latency_mode: false,
             terminal_zebra_stripes_enabled: default_terminal_zebra_stripes_enabled(),
@@ -1423,6 +1432,8 @@ mod tests {
         assert!(summary.ui_asset_sort_key.is_none());
         assert!(summary.ui_asset_sort_direction.is_none());
         assert!(!summary.terminal_reconnect_restore_cwd);
+        assert!(!summary.terminal_duplicate_inherit_cwd);
+        assert!(!AppSettingsSummary::default().terminal_duplicate_inherit_cwd);
         assert!(!summary.terminal_serial_reconnect_send_enter);
         assert!(!summary.ui_remote_stats_show_users);
         assert_eq!(summary.transfer_internal_editor_font_size, 13);

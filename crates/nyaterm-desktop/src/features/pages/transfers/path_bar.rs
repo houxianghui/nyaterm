@@ -583,13 +583,14 @@ impl NyaTermApp {
             return;
         }
         let path = self.transfer.browser_view().path.to_string();
-        let Some(quoted) = self.quoted_transfer_terminal_path(&path, TransferPathPart::Full) else {
+        let Some(formatted) = self.format_transfer_terminal_path(&path, TransferPathPart::Full)
+        else {
             let message = self.transfer_terminal_path_error(&path, false);
             self.shell.set_status(message);
             cx.notify();
             return;
         };
-        if self.send_terminal_input(quoted.into_bytes(), cx) {
+        if self.send_terminal_input(formatted.into_bytes(), cx) {
             self.shell
                 .set_status("sent current remote directory to terminal".to_string());
             self.transfer
@@ -611,6 +612,7 @@ impl NyaTermApp {
         let path = normalized_transfer_browser_path(self.transfer.browser_view().path);
         self.transfer.begin_browser_path_edit(path);
         let anchor = nyaterm_files::sftp::RemoteFilePath {
+            mtp_object: None,
             display_path: self.transfer.browser_view().path.clone(),
             raw_path_token: self.transfer.browser_view().raw_path_token.clone(),
         };
@@ -1125,6 +1127,7 @@ mod tests {
 
     fn entry(name: &str, path: &str, file_type: SftpFileType) -> SftpFileEntry {
         SftpFileEntry {
+            mtp_object: None,
             name: name.to_string(),
             path: path.to_string(),
             file_type,

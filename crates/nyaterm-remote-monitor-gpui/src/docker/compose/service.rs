@@ -35,6 +35,7 @@ pub(super) fn docker_compose_services_panel(
     cx: &mut Context<RemoteMonitorPanel>,
 ) -> impl IntoElement {
     let DockerRenderContext {
+        guard,
         palette,
         ref labels,
         ..
@@ -70,7 +71,7 @@ pub(super) fn docker_compose_services_panel(
                     palette,
                     format!("docker-compose-retry-{project_name}"),
                     labels.retry.clone(),
-                    cx.listener({
+                    guard.listener(cx, {
                         let project_name = project_name.clone();
                         let config_files = config_files.clone();
                         move |panel, _, window, cx| {
@@ -141,6 +142,7 @@ fn docker_compose_service_row(
     cx: &mut Context<RemoteMonitorPanel>,
 ) -> impl IntoElement {
     let DockerRenderContext {
+        guard,
         palette,
         ref labels,
         ..
@@ -188,7 +190,7 @@ fn docker_compose_service_row(
     let can_enter = running_container_id.is_some();
     let row_id = format!("docker-compose-service-{project_name}-{service_name}");
 
-    docker_list_row(palette, has_next, 28.)
+    docker_list_row(palette, has_next, 28., context.metrics)
         .id(SharedString::from(row_id.clone()))
         .debug_selector({
             let row_id = row_id.clone();
@@ -218,7 +220,7 @@ fn docker_compose_service_row(
                         format!("{row_id}-menu"),
                         "icons/session/more.svg",
                         t!("dockerManager.moreActions").to_string(),
-                        cx.listener({
+                        guard.listener(cx, {
                             let menu_id = menu_id.clone();
                             move |panel, _, _, cx| {
                                 {

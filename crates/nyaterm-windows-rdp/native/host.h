@@ -20,6 +20,8 @@ struct NyaRdpConfig {
     uint32_t certificate_policy;
     /// 1 = never show a system dialog (connection tests own no user).
     uint32_t unattended;
+    /// `KeepAliveInterval` in milliseconds.
+    uint32_t keepalive_ms;
 };
 struct NyaRdpEvent { uint64_t generation; uint32_t kind; int32_t code; uint32_t extended; };
 struct NyaRdpRect { int32_t x, y, width, height; uint32_t scale; };
@@ -39,6 +41,7 @@ int32_t nya_rdp_start(NyaRdpHost*) noexcept;
 int32_t nya_rdp_viewport(NyaRdpHost*, const NyaRdpRect*, uint32_t) noexcept;
 int32_t nya_rdp_reparent(NyaRdpHost*, uintptr_t) noexcept;
 int32_t nya_rdp_resize(NyaRdpHost*, uint32_t, uint32_t, uint32_t) noexcept;
+int32_t nya_rdp_reconnect(NyaRdpHost*, uint32_t, uint32_t) noexcept;
 int32_t nya_rdp_smart_sizing(NyaRdpHost*, uint32_t) noexcept;
 int32_t nya_rdp_focus(NyaRdpHost*, uint32_t) noexcept;
 int32_t nya_rdp_poll(NyaRdpHost*, NyaRdpEvent*) noexcept;

@@ -123,6 +123,10 @@ fn main() -> anyhow::Result<()> {
     let activation_tx = instance_owner.activation_sender();
     let activation_rx = instance_owner.take_activation_receiver();
     let _log_guard = init_tracing(&runtime)?;
+    #[cfg(windows)]
+    if let Err(error) = url_protocols::repair_user_protocols() {
+        tracing::warn!(%error, "could not repair legacy URL protocol paths");
+    }
     if let Err(error) = crash_report_status {
         tracing::warn!(%error, "panic reporting unavailable");
     }
@@ -137,6 +141,12 @@ fn main() -> anyhow::Result<()> {
         .map_err(anyhow::Error::msg)
         .context("preload translation catalogs")?;
 
+    // GPUI caches AppleFontSmoothing on first use, including the loading window.
+    // Read the committed database before creating the application/text system.
+    #[cfg(target_os = "macos")]
+    if let Err(error) = startup.init_native_text_rendering() {
+        tracing::warn!(%error, "could not initialize native text rendering");
+    }
     nyaterm_desktop::platform::init_native_menu_theme();
     let application = gpui_platform::application().with_assets(assets::NyaTermAssets);
     let open_url_tx = activation_tx.clone();
@@ -225,7 +235,7 @@ fn format_local_stamp(local: time::OffsetDateTime) -> Result<String, time::error
 fn init_tracing(runtime: &AppRuntime) -> anyhow::Result<Option<WorkerGuard>> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         EnvFilter::new(
-            "nyaterm=info,nyaterm_core=info,nyaterm_transport=info,nyaterm_windows_rdp=info,warn",
+            "nyaterm=info,nyaterm_core=info,nyaterm_transport=info,nyaterm_remote_desktop=info,nyaterm_windows_rdp=info,warn",
         )
     });
     // Daily files keep the historical `nyaterm-diagnostics.<local-date>.jsonl`

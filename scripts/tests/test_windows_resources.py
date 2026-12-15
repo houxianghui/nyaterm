@@ -24,6 +24,8 @@ class WindowsResourcesTests(unittest.TestCase):
             ["rustc", "-vV"], text=True,
         ).splitlines() if line.startswith("host: "))
         with tempfile.TemporaryDirectory() as directory:
+            # Keep the workspace's locked dependency graph in the fixture so
+            # offline resolution cannot select a newly yanked transitive crate.
             # `build.rs` resolves the identity from the grandparent of its manifest
             # directory. That is right for the real crate but not reproducible from a
             # temp fixture at every path length, so the copy names the identity path
@@ -31,19 +33,22 @@ class WindowsResourcesTests(unittest.TestCase):
             scratch = Path(directory).resolve()
             root = scratch / "fixture"
             root.mkdir()
+            shutil.copy2(ROOT / "Cargo.lock", root / "Cargo.lock")
             identity = scratch / ".product-identity.json"
             shutil.copy2(ROOT / ".product-identity.json", identity)
-            build_script = (ROOT / "crates/nyaterm-app/build.rs").read_text()
+            (root / "build").mkdir()
+            shutil.copy2(ROOT / "crates/nyaterm-app/build.rs", root / "build.rs")
+            version_script = (ROOT / "crates/nyaterm-app/build/version_info.rs").read_text()
             anchor = 'let identity_path = manifest_dir\n'
-            self.assertIn(anchor, build_script)
+            self.assertIn(anchor, version_script)
             identity_literal = str(identity).replace("\\", "\\\\")
-            build_script = build_script.replace(
+            version_script = version_script.replace(
                 anchor + '        .parent()\n        .and_then(std::path::Path::parent)\n'
                 '        .expect("workspace root")\n        .join(".product-identity.json");',
                 f'let identity_path = std::path::PathBuf::from("{identity_literal}");',
             )
-            self.assertIn(str(identity).replace("\\", "\\\\"), build_script)
-            (root / "build.rs").write_text(build_script)
+            self.assertIn(str(identity).replace("\\", "\\\\"), version_script)
+            (root / "build/version_info.rs").write_text(version_script)
             icons = root / "resources/icons"
             icons.mkdir(parents=True)
             shutil.copy2(ROOT / "crates/nyaterm-app/resources/icons/icon.ico", icons)

@@ -23,6 +23,7 @@ use nyaterm_core::{
     validate_ssh_agent_forwarding_config,
 };
 
+mod ai_attachments;
 mod ai_history;
 mod app_settings;
 pub use app_settings::WorkspaceStartupRestore;
@@ -37,9 +38,11 @@ mod keyword_highlights;
 mod known_hosts;
 pub mod maintenance;
 mod notes;
+mod notes_editor;
 mod portable;
 mod remote_file_backend;
 mod session_import;
+mod terminal_macros;
 mod themes;
 pub use themes::ThemeCommitOutcome;
 mod vault;
@@ -96,6 +99,7 @@ const SETTINGS_TUNNEL_GROUPS: &str = "settings/doc/tunnel-groups";
 const SETTINGS_PROXY_GROUPS: &str = "settings/doc/proxy-groups";
 const SETTINGS_CLOUD_SYNC: &str = "settings/doc/cloud-sync";
 const SETTINGS_QUICK_COMMANDS: &str = "settings/doc/quick-command";
+const SETTINGS_TERMINAL_MACROS: &str = "settings/doc/terminal-macros";
 const SETTINGS_CLOUD_SYNC_STATE: &str = "settings/doc/cloud-sync-state";
 const SETTINGS_REMOTE_FILE_BACKEND_CACHE: &str = "settings/doc/file-backend-cache";
 const SETTINGS_MAIN_WINDOW_STATE: &str = "settings/window_state";
@@ -134,6 +138,8 @@ const PROXY_SECRET_PREFIX: &str = "nyaterm-proxy-secret-v4:";
 
 #[derive(Debug, Error)]
 pub enum StorageError {
+    #[error(transparent)]
+    TerminalMacro(#[from] nyaterm_core::terminal_macro::MacroError),
     #[error(transparent)]
     CredentialResolution(#[from] nyaterm_core::models::credentials::CredentialResolveError),
     #[error("database is missing: {0}")]
@@ -217,6 +223,21 @@ pub enum StorageError {
     HistoryBackupIo(#[from] std::io::Error),
     #[error("local configuration changed during cloud sync")]
     CloudSyncLocalChanged,
+}
+
+/// A stored connection record that this build could not deserialize.
+///
+/// Records are reported instead of aborting the whole list load: a single
+/// unknown protocol (for example a `browser` record written by a newer build)
+/// must not make every other connection unreachable. The raw bytes stay in the
+/// database untouched, so the record remains readable by the build that wrote
+/// it and is never rewritten or dropped by this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedConnectionRecord {
+    /// Storage key of the record, without the connection prefix stripped.
+    pub key: String,
+    /// Deserialization failure, for diagnostics only. Never shown verbatim to users.
+    pub error: String,
 }
 
 #[derive(Debug)]
@@ -470,8 +491,19 @@ impl ConnectionStore {
     }
 
     pub fn load_sessions(&self) -> Result<SessionsConfig, StorageError> {
+        Ok(self.load_sessions_with_report()?.0)
+    }
+
+    /// Loads sessions while reporting connection records this build cannot decode.
+    ///
+    /// A newer build may store a protocol this build does not know. Those records
+    /// must not make the rest of the configuration unreachable, so they are
+    /// skipped, reported, and left in the database byte-for-byte.
+    pub fn load_sessions_with_report(
+        &self,
+    ) -> Result<(SessionsConfig, Vec<SkippedConnectionRecord>), StorageError> {
         let groups = self.list_groups()?;
-        let mut connections = self.list_connections()?;
+        let (mut connections, skipped) = self.list_connections_with_report()?;
         self.hydrate_connection_passwords(&mut connections)?;
         let mut custom_icons = self.list_connection_custom_icons()?;
         for connection in &mut connections {
@@ -493,11 +525,14 @@ impl ConnectionStore {
             }
             connection.icon = Some(icon.id);
         }
-        Ok(SessionsConfig {
-            custom_icons,
-            groups,
-            connections,
-        })
+        Ok((
+            SessionsConfig {
+                custom_icons,
+                groups,
+                connections,
+            },
+            skipped,
+        ))
     }
 
     pub fn list_connection_custom_icons(
@@ -776,12 +811,23 @@ impl ConnectionStore {
     }
 
     pub fn list_connections(&self) -> Result<Vec<SavedConnection>, StorageError> {
-        let mut connections = self.list_json_by_prefix(CONNECTIONS_TABLE, CONNECTION_PREFIX)?;
+        Ok(self.list_connections_with_report()?.0)
+    }
+
+    /// Lists connections while reporting records this build cannot decode.
+    ///
+    /// Callers that surface storage health should use this instead of
+    /// [`Self::list_connections`]; the plain variant drops the report.
+    pub fn list_connections_with_report(
+        &self,
+    ) -> Result<(Vec<SavedConnection>, Vec<SkippedConnectionRecord>), StorageError> {
+        let (mut connections, skipped) =
+            self.list_json_by_prefix_tolerant(CONNECTIONS_TABLE, CONNECTION_PREFIX)?;
         for connection in &mut connections {
             migrate_legacy_ssh_agent_settings(connection);
         }
         sort_connections(&mut connections);
-        Ok(connections)
+        Ok((connections, skipped))
     }
 
     pub fn get_connection(
@@ -1250,7 +1296,40 @@ impl ConnectionStore {
     }
 
     pub fn save_quick_commands(&self, config: QuickCommandsConfig) -> Result<(), StorageError> {
-        self.save_settings_doc_value(SETTINGS_QUICK_COMMANDS, &serde_json::to_value(config)?)?;
+        // Hold the writer lock across reads so category cleanup cannot overwrite a newer macro.
+        let txn = self.db.begin_write()?;
+        let previous = self.load_quick_commands()?;
+        let removed: std::collections::BTreeSet<_> = previous
+            .categories
+            .iter()
+            .filter(|old| {
+                !config
+                    .categories
+                    .iter()
+                    .any(|category| category.id == old.id)
+            })
+            .map(|category| category.id.as_str())
+            .collect();
+        let macros = if removed.is_empty() {
+            None
+        } else {
+            let mut catalog = self.load_terminal_macros()?;
+            for document in &mut catalog.macros {
+                if document
+                    .category_id
+                    .as_deref()
+                    .is_some_and(|id| removed.contains(id))
+                {
+                    document.category_id = None;
+                }
+            }
+            Some(catalog)
+        };
+        write_json_in_txn(&txn, SETTINGS_TABLE, SETTINGS_QUICK_COMMANDS, &config)?;
+        if let Some(catalog) = macros {
+            write_json_in_txn(&txn, SETTINGS_TABLE, SETTINGS_TERMINAL_MACROS, &catalog)?;
+        }
+        txn.commit()?;
         Ok(())
     }
 
@@ -1318,6 +1397,10 @@ impl ConnectionStore {
     pub fn save_ai_settings(&self, next: AiSettings) -> Result<AiSettings, StorageError> {
         let current = self.load_ai_settings()?;
         let merged = merge_masked_ai_settings(&current, next);
+        if let Some(token) = &merged.external_mcp.http_fixed_token {
+            nyaterm_core::ai::mcp_http::validate_http_token(token.expose_secret())
+                .map_err(|message| StorageError::InvalidData(message.into()))?;
+        }
         for (index, credential) in merged.provider_credentials.iter().enumerate() {
             nyaterm_core::ai::provider_settings::custom_header_pairs(credential).map_err(
                 |error| StorageError::InvalidData(format!("AI provider {}: {error}", index + 1)),
@@ -1454,6 +1537,40 @@ impl ConnectionStore {
         Ok(values)
     }
 
+    /// Same as [`Self::list_json_by_prefix`] except that undecodable records are
+    /// skipped and reported rather than failing the whole listing.
+    fn list_json_by_prefix_tolerant<T>(
+        &self,
+        definition: TableDefinition<&str, &[u8]>,
+        prefix: &str,
+    ) -> Result<(Vec<T>, Vec<SkippedConnectionRecord>), StorageError>
+    where
+        T: DeserializeOwned,
+    {
+        let txn = self.db.begin_read()?;
+        let table = match txn.open_table(definition) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return Ok((Vec::new(), Vec::new())),
+            Err(error) => return Err(error.into()),
+        };
+        let mut values = Vec::new();
+        let mut skipped = Vec::new();
+        for entry in table.iter()? {
+            let (key, value) = entry?;
+            if !key.value().starts_with(prefix) {
+                continue;
+            }
+            match deserialize_json(value.value()) {
+                Ok(decoded) => values.push(decoded),
+                Err(error) => skipped.push(SkippedConnectionRecord {
+                    key: key.value().to_string(),
+                    error: error.to_string(),
+                }),
+            }
+        }
+        Ok((values, skipped))
+    }
+
     fn read_json_table<T>(
         &self,
         definition: TableDefinition<&str, &[u8]>,
@@ -1585,6 +1702,10 @@ impl ConnectionStore {
         connections: &[SavedConnection],
     ) -> Result<Vec<PreparedConnectionForStorage>, StorageError> {
         for connection in connections {
+            if let ConnectionType::Et { et, .. } = &connection.config {
+                et.validate()
+                    .map_err(|error| StorageError::InvalidData(error.into()))?;
+            }
             if let ConnectionType::Mosh { mosh, .. } = &connection.config {
                 mosh.validate()
                     .map_err(|error| StorageError::InvalidData(error.into()))?;
@@ -1699,6 +1820,11 @@ impl ConnectionStore {
         let crypto = self.credential_crypto()?;
         let master_key_token = self.load_master_key_token()?;
         let master_key_token = master_key_token.as_deref();
+        settings.external_mcp.http_fixed_token = decrypt_optional_secret(
+            &crypto,
+            master_key_token,
+            &settings.external_mcp.http_fixed_token,
+        )?;
         for profile in settings.external_agents.iter_mut().flatten() {
             for variable in &mut profile.environment {
                 variable.value = decrypt_optional_secret(
@@ -1861,6 +1987,11 @@ fn encrypt_ai_settings_secrets(
     crypto: &CredentialCrypto,
     master_key_token: Option<&str>,
 ) -> Result<(), StorageError> {
+    settings.external_mcp.http_fixed_token = encrypt_optional_secret(
+        crypto,
+        master_key_token,
+        &settings.external_mcp.http_fixed_token,
+    )?;
     for profile in settings.external_agents.iter_mut().flatten() {
         for variable in &mut profile.environment {
             variable.value =
@@ -2146,6 +2277,9 @@ fn save_connection_with_clean_indexes_checked_in_txn(
     // never silently discarded by unrelated updates.
     migrate_legacy_ssh_agent_settings(&mut connection);
     if let ConnectionType::Ssh {
+        auth_agent_policy, ..
+    }
+    | ConnectionType::Et {
         auth_agent_policy, ..
     }
     | ConnectionType::Mosh {
@@ -2677,5 +2811,7 @@ fn current_time_ms() -> u64 {
 
 #[cfg(test)]
 mod connection_delete_tests;
+#[cfg(test)]
+mod connection_tolerance_tests;
 #[cfg(test)]
 mod tests;
