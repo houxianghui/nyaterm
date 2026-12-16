@@ -1395,6 +1395,32 @@ mod tests {
         (panel, paints, vcx)
     }
 
+    fn wait_for_wallpaper_asset(
+        vcx: &mut VisualTestContext,
+        app: &Entity<NyaTermApp>,
+        path: &Path,
+    ) {
+        let requested_path = path.display().to_string();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if vcx.update(|_, cx| app.read(cx).shell.wallpaper_asset().is_some()) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let (requested, status) = vcx.update(|_, cx| {
+                    let app = app.read(cx);
+                    (
+                        app.shell.wallpaper_is_requested(&requested_path),
+                        app.shell.status().into_owned(),
+                    )
+                });
+                panic!("wallpaper asset did not load; requested={requested}, status={status}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn external_paths(paths: impl IntoIterator<Item = PathBuf>) -> ExternalPaths {
         ExternalPaths(paths.into_iter().collect())
     }
@@ -1570,10 +1596,7 @@ mod tests {
                 "Settings draft changed; apply to persist."
             );
         });
-        vcx.run_until_parked();
-        vcx.update(|_, cx| {
-            assert!(app.read(cx).shell.wallpaper_asset().is_some());
-        });
+        wait_for_wallpaper_asset(vcx, &app, &path);
     }
 
     #[test]
@@ -1660,25 +1683,7 @@ mod tests {
         assert_wallpaper_preview_visible(vcx, &panel, false);
         let paints_before_cache = paints.get();
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            vcx.run_until_parked();
-            if vcx.update(|_, cx| app.read(cx).shell.wallpaper_asset().is_some()) {
-                break;
-            }
-            if Instant::now() >= deadline {
-                let (requested, status) = vcx.update(|_, cx| {
-                    let app = app.read(cx);
-                    (
-                        app.shell
-                            .wallpaper_is_requested(&path.display().to_string()),
-                        app.shell.status().into_owned(),
-                    )
-                });
-                panic!("wallpaper asset did not load; requested={requested}, status={status}");
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_wallpaper_asset(vcx, &app, &path);
 
         vcx.update(|_, cx| {
             assert!(app.read(cx).shell.wallpaper_asset().is_some());
