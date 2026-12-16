@@ -13,6 +13,13 @@ use nyaterm_core::{
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum InputDelivery {
+    Synchronized,
+    SynchronizedLiteral,
+    ActiveOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::features) enum StagedCommandInput {
     Text,
     Literal,
@@ -29,6 +36,7 @@ pub(in crate::features) enum StagedQuickCommandWriteError {
 pub(in crate::features) enum TerminalInputBlockReason {
     ReadingMode,
     ProtocolTransfer,
+    EncodingChange,
 }
 
 impl From<TerminalInputBlockReason> for String {
@@ -40,6 +48,9 @@ impl From<TerminalInputBlockReason> for String {
             TerminalInputBlockReason::ProtocolTransfer => {
                 rust_i18n::t!("zmodem.inputBlocked").to_string()
             }
+            TerminalInputBlockReason::EncodingChange => {
+                rust_i18n::t!("terminalCtx.encodingSwitching").to_string()
+            }
         }
     }
 }
@@ -47,7 +58,8 @@ impl From<TerminalInputBlockReason> for StagedQuickCommandWriteError {
     fn from(reason: TerminalInputBlockReason) -> Self {
         match reason {
             TerminalInputBlockReason::ReadingMode => Self::ReadingMode,
-            TerminalInputBlockReason::ProtocolTransfer => Self::Failed(String::from(reason)),
+            TerminalInputBlockReason::ProtocolTransfer
+            | TerminalInputBlockReason::EncodingChange => Self::Failed(String::from(reason)),
         }
     }
 }
@@ -155,6 +167,9 @@ impl NyaTermApp {
         &self,
         session_id: &str,
     ) -> Result<(), TerminalInputBlockReason> {
+        if self.session.encoding_change_is_pending(session_id) {
+            return Err(TerminalInputBlockReason::EncodingChange);
+        }
         if self.terminal.local_mode.is_active_for(Some(session_id)) {
             return Err(TerminalInputBlockReason::ReadingMode);
         }
@@ -165,6 +180,13 @@ impl NyaTermApp {
     }
 
     pub(in crate::features) fn active_terminal_input_blocked(&self) -> bool {
+        if self
+            .session
+            .active_id()
+            .is_some_and(|id| self.session.encoding_change_is_pending(id))
+        {
+            return true;
+        }
         if self.commands.automation.window.is_open_or_pending()
             || self.commands.macros.pending_run.is_some()
             || self
@@ -208,7 +230,20 @@ impl NyaTermApp {
         track_suggestions: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.send_terminal_input_with_delivery(bytes, track_suggestions, false, cx)
+        self.send_terminal_input_with_delivery(
+            bytes,
+            track_suggestions,
+            InputDelivery::Synchronized,
+            cx,
+        )
+    }
+
+    pub(in crate::features) fn send_terminal_input_to_active_only(
+        &mut self,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.send_terminal_input_with_delivery(bytes, true, InputDelivery::ActiveOnly, cx)
     }
 
     pub(in crate::features) fn send_terminal_literal_input(
@@ -216,14 +251,14 @@ impl NyaTermApp {
         bytes: Vec<u8>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.send_terminal_input_with_delivery(bytes, true, true, cx)
+        self.send_terminal_input_with_delivery(bytes, true, InputDelivery::SynchronizedLiteral, cx)
     }
 
     fn send_terminal_input_with_delivery(
         &mut self,
         bytes: Vec<u8>,
         track_suggestions: bool,
-        literal: bool,
+        delivery: InputDelivery,
         cx: &mut Context<Self>,
     ) -> bool {
         let input_started_at = Instant::now();
@@ -270,7 +305,13 @@ impl NyaTermApp {
         {
             return self.send_sensitive_input_to_session(&session_id, &bytes, cx);
         }
-        let peers = self.sync_peer_session_ids(&session_id);
+        let literal = delivery == InputDelivery::SynchronizedLiteral;
+        let peers = match delivery {
+            InputDelivery::ActiveOnly => Vec::new(),
+            InputDelivery::Synchronized | InputDelivery::SynchronizedLiteral => {
+                self.sync_peer_session_ids(&session_id)
+            }
+        };
         let byte_count = bytes.len();
 
         debug_assert!(
@@ -370,6 +411,7 @@ impl NyaTermApp {
     pub(in crate::features) fn send_terminal_key_event(
         &mut self,
         event: &KeyDownEvent,
+        capslock: gpui::Capslock,
         track_suggestions: bool,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -412,8 +454,7 @@ impl NyaTermApp {
         {
             return false;
         }
-        let Some(primary_bytes) =
-            self.terminal_key_bytes_for_event_for_session(Some(&session_id), event)
+        let Some(primary_bytes) = self.terminal_key_press_bytes(Some(&session_id), event, capslock)
         else {
             return false;
         };
@@ -467,8 +508,7 @@ impl NyaTermApp {
                 continue;
             }
             let peer_encode_started_at = Instant::now();
-            let Some(peer_bytes) =
-                self.terminal_key_bytes_for_event_for_session(Some(&peer_id), event)
+            let Some(peer_bytes) = self.terminal_key_press_bytes(Some(&peer_id), event, capslock)
             else {
                 encode_duration += peer_encode_started_at.elapsed();
                 continue;
@@ -545,6 +585,7 @@ impl NyaTermApp {
     pub(in crate::features) fn send_terminal_key_release_event(
         &mut self,
         event: &KeyUpEvent,
+        capslock: gpui::Capslock,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(session_id) = self.session.active_id_owned() else {
@@ -582,7 +623,7 @@ impl NyaTermApp {
             return false;
         }
         let Some(primary_bytes) =
-            self.terminal_key_release_bytes_for_event_for_session(Some(&session_id), event)
+            self.terminal_key_release_bytes(Some(&session_id), event, capslock)
         else {
             return false;
         };
@@ -603,8 +644,7 @@ impl NyaTermApp {
             }
         }
         for peer_id in peers {
-            let Some(peer_bytes) =
-                self.terminal_key_release_bytes_for_event_for_session(Some(&peer_id), event)
+            let Some(peer_bytes) = self.terminal_key_release_bytes(Some(&peer_id), event, capslock)
             else {
                 continue;
             };
@@ -1845,7 +1885,7 @@ impl NyaTermApp {
         self.session
             .metadata_entries()
             .find(|(id, _)| *id == session_id)
-            .and_then(|(_, metadata)| metadata.launch_config.encoding())
+            .and_then(|(_, metadata)| metadata.effective_encoding())
             .map(ToString::to_string)
             .or_else(|| {
                 self.terminal
@@ -1857,7 +1897,7 @@ impl NyaTermApp {
             .unwrap_or_else(|| self.settings.summary().interaction_default_encoding.clone())
     }
 
-    /// Reapply launch encodings; the global default only affects future sessions.
+    /// Reapply effective encodings; the global default only affects future sessions.
     pub(in crate::features) fn sync_terminal_encodings_from_settings(&mut self) {
         let label = self.settings.summary().interaction_default_encoding.clone();
         if let Err(error) = self.terminal.view.screen.set_encoding(&label) {
@@ -1871,8 +1911,7 @@ impl NyaTermApp {
             .metadata_entries()
             .filter_map(|(session_id, metadata)| {
                 metadata
-                    .launch_config
-                    .encoding()
+                    .effective_encoding()
                     .map(|encoding| (session_id.to_string(), encoding.to_string()))
             })
             .collect::<std::collections::HashMap<_, _>>();
@@ -2010,7 +2049,7 @@ impl NyaTermApp {
         status: impl Into<String>,
     ) -> bool {
         let status = status.into();
-        if !terminal_status_changed(self.shell.status(), status.as_str()) {
+        if !terminal_status_changed(&self.shell.status(), status.as_str()) {
             return false;
         }
         self.shell.set_status(status);
@@ -2078,6 +2117,7 @@ impl NyaTermApp {
             kitty_keyboard_report_alternate_keys,
             kitty_keyboard_report_all_keys_as_esc,
             kitty_keyboard_report_associated_text,
+            kitty_keyboard_caps_lock: false,
             alt_arrows_word_jump: self.settings.summary().interaction_alt_as_meta,
         }
     }
@@ -2087,9 +2127,20 @@ impl NyaTermApp {
         session_id: Option<&str>,
         event: &KeyDownEvent,
     ) -> Option<Vec<u8>> {
+        self.terminal_key_press_bytes(session_id, event, gpui::Capslock::default())
+    }
+
+    fn terminal_key_press_bytes(
+        &self,
+        session_id: Option<&str>,
+        event: &KeyDownEvent,
+        capslock: gpui::Capslock,
+    ) -> Option<Vec<u8>> {
+        let mut mode = self.terminal_key_mode_for_session(session_id);
+        mode.kitty_keyboard_caps_lock = capslock.on;
         terminal_key_bytes_for_mode_and_settings(
             event,
-            self.terminal_key_mode_for_session(session_id),
+            mode,
             self.settings.summary().interaction_alt_as_meta,
         )
     }
@@ -2115,12 +2166,15 @@ impl NyaTermApp {
             )
     }
 
-    pub(in crate::features) fn terminal_key_release_bytes_for_event_for_session(
+    fn terminal_key_release_bytes(
         &self,
         session_id: Option<&str>,
         event: &KeyUpEvent,
+        capslock: gpui::Capslock,
     ) -> Option<Vec<u8>> {
-        terminal_key_release_bytes_with_mode(event, self.terminal_key_mode_for_session(session_id))
+        let mut mode = self.terminal_key_mode_for_session(session_id);
+        mode.kitty_keyboard_caps_lock = capslock.on;
+        terminal_key_release_bytes_with_mode(event, mode)
     }
 }
 

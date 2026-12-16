@@ -1,3 +1,4 @@
+pub mod action_layout;
 pub mod connection_type_layout;
 pub mod panel_visibility;
 
@@ -126,6 +127,10 @@ impl FileManagerUiSettings {
             let Some(view) = value.get(key) else {
                 continue;
             };
+            target.fixed_column_widths = view
+                .get("fixed_column_widths")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or_default();
             if let Some(widths) = view
                 .get("column_widths")
                 .and_then(serde_json::Value::as_object)
@@ -209,6 +214,7 @@ pub struct FileManagerPaneRestore {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct FileManagerPaneUiSettings {
+    pub fixed_column_widths: bool,
     pub column_widths: HashMap<String, u32>,
     pub visible_columns: Vec<String>,
     pub sort_column: String,
@@ -220,6 +226,7 @@ pub struct FileManagerPaneUiSettings {
 impl Default for FileManagerPaneUiSettings {
     fn default() -> Self {
         Self {
+            fixed_column_widths: false,
             column_widths: HashMap::new(),
             visible_columns: ["name", "size", "modified", "permissions"]
                 .map(str::to_string)
@@ -459,6 +466,12 @@ pub struct AppSettingsSummary {
     /// UI chrome font size in px (Tauri appearance.ui_font_size).
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: u16,
+    /// Percentage of the unmodified terminal row height.
+    #[serde(default = "default_terminal_line_height_percent")]
+    pub terminal_line_height_percent: u16,
+    /// Extra logical pixels per terminal column in tenths of a pixel.
+    #[serde(default)]
+    pub terminal_letter_spacing_tenths: i16,
     /// Terminal regular font weight (Tauri appearance.font_weight).
     #[serde(default = "default_terminal_font_weight")]
     pub terminal_font_weight: u16,
@@ -481,6 +494,12 @@ pub struct AppSettingsSummary {
     pub terminal_scrollback_lines: u32,
     #[serde(default = "default_true")]
     pub terminal_bell_enabled: bool,
+    #[serde(default = "default_true")]
+    pub terminal_tab_bell_enabled: bool,
+    #[serde(default)]
+    pub terminal_tab_activity_enabled: bool,
+    #[serde(default = "default_true")]
+    pub terminal_taskbar_flash_enabled: bool,
     #[serde(default = "default_terminal_keep_alive_mode")]
     pub terminal_keep_alive_mode: String,
     pub terminal_keep_alive_interval: u32,
@@ -737,6 +756,8 @@ pub struct AppSettingsSummary {
     pub open_new_connection_after_save: bool,
     #[serde(default)]
     pub connection_type_layout: connection_type_layout::ConnectionTypeLayout,
+    #[serde(default)]
+    pub action_layouts: action_layout::ActionLayouts,
     pub enable_screen_lock: bool,
     #[serde(default)]
     pub enable_startup_lock: bool,
@@ -856,6 +877,8 @@ impl Default for AppSettingsSummary {
             minimum_contrast_ratio: default_minimum_contrast_ratio(),
             ui_font_family: default_ui_font_family(),
             ui_font_size: default_ui_font_size(),
+            terminal_line_height_percent: default_terminal_line_height_percent(),
+            terminal_letter_spacing_tenths: 0,
             terminal_font_weight: default_terminal_font_weight(),
             terminal_font_weight_bold: default_terminal_font_weight_bold(),
             bold_default_foreground: false,
@@ -865,6 +888,9 @@ impl Default for AppSettingsSummary {
             x11_clipboard: false,
             terminal_scrollback_lines: 5000,
             terminal_bell_enabled: true,
+            terminal_tab_bell_enabled: true,
+            terminal_tab_activity_enabled: false,
+            terminal_taskbar_flash_enabled: true,
             terminal_keep_alive_mode: default_terminal_keep_alive_mode(),
             terminal_keep_alive_interval: 30,
             terminal_timestamp_format: default_terminal_timestamp_format(),
@@ -993,6 +1019,7 @@ impl Default for AppSettingsSummary {
             confirm_on_close: true,
             open_new_connection_after_save: false,
             connection_type_layout: Default::default(),
+            action_layouts: Default::default(),
             enable_screen_lock: false,
             enable_startup_lock: false,
             enable_idle_lock: false,
@@ -1158,6 +1185,13 @@ pub fn clamp_ui_font_size(size: u16) -> u16 {
 
 fn default_ui_font_size() -> u16 {
     16
+}
+
+pub const TERMINAL_LINE_HEIGHT_PERCENT: std::ops::RangeInclusive<u16> = 80..=200;
+pub const TERMINAL_LETTER_SPACING_TENTHS: std::ops::RangeInclusive<i16> = -20..=50;
+
+pub fn default_terminal_line_height_percent() -> u16 {
+    100
 }
 
 fn default_terminal_font_weight() -> u16 {
@@ -1471,6 +1505,14 @@ mod tests {
     }
 
     #[test]
+    fn action_layouts_defaults_for_legacy_summaries() {
+        let mut value = serde_json::to_value(AppSettingsSummary::default()).unwrap();
+        value.as_object_mut().unwrap().remove("action_layouts");
+        let legacy: AppSettingsSummary = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.action_layouts, Default::default());
+    }
+
+    #[test]
     fn connection_type_layout_defaults_for_legacy_summaries() {
         let mut value = serde_json::to_value(AppSettingsSummary::default()).unwrap();
         value
@@ -1678,6 +1720,7 @@ mod file_manager_tests {
     #[test]
     fn file_manager_raw_directory_and_column_preferences_round_trip() {
         let mut settings = FileManagerUiSettings::default();
+        settings.left_view.fixed_column_widths = true;
         settings.left_view.column_widths.insert("name".into(), 400);
         settings.left_view.row_height = 28;
         settings.left_view.directories.push(FileManagerPaneRestore {

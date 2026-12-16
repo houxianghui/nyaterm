@@ -7,7 +7,7 @@ use gpui::{
 use crate::features::pages::transfers::panel::TransferPanel;
 use crate::theme::ThemePalette;
 use nyaterm_ui::NyaTooltip;
-use nyaterm_ui::{radius_md, radius_sm};
+use nyaterm_ui::radius_md;
 
 pub(super) fn compact_transfer_footer_button(
     palette: ThemePalette,
@@ -191,16 +191,6 @@ pub(super) fn compact_transfer_toolbar_button_active(
     )
     .rounded(radius_md())
     .on_click(on_click)
-}
-
-pub(super) fn transfer_toolbar_divider(palette: ThemePalette) -> impl IntoElement {
-    div()
-        .h(px(16.))
-        .w(px(1.))
-        .flex_none()
-        .mx_1()
-        .rounded(radius_sm())
-        .bg(rgb(palette.border))
 }
 
 #[cfg(test)]

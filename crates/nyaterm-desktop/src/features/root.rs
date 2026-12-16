@@ -1075,7 +1075,7 @@ impl NyaTermApp {
             .when(overlay.tab_actions_open, |this| {
                 this.child(regional_overlay_layer(
                     "tab-actions-input-layer",
-                    self.tab_actions_overlay(cx),
+                    self.tab_actions_overlay(window, cx),
                 ))
             })
             .when(overlay.color_picker_open, |this| {
@@ -1864,6 +1864,7 @@ mod tests {
 
     fn root_render_benchmark_session(name: String) -> SessionRuntimeMetadata {
         SessionRuntimeMetadata {
+            temporary_encoding: None,
             confirmed_ssh_runtime_mode: None,
             pending_ssh_startup_command: None,
             ssh_config: None,

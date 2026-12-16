@@ -280,6 +280,29 @@ impl SettingsPanel {
         rows.into_any_element()
     }
 
+    pub(in crate::features) fn reveal_action_layout(
+        &mut self,
+        surface: nyaterm_core::models::settings::action_layout::ActionSurface,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_global_search(cx);
+        self.action_layout_expanded = Some(surface);
+        self.search.generation += 1;
+        let id = SettingsItemId::new(SettingsTab::Interaction, surface.settings_key());
+        self.search
+            .focus
+            .entry(id)
+            .or_insert_with(|| cx.focus_handle());
+        self.search.pending = Some(PendingJump {
+            generation: self.search.generation,
+            candidates: vec![id],
+            measured: Default::default(),
+            scheduled: false,
+            label: t!(surface.settings_key()).to_string(),
+        });
+        cx.notify();
+    }
+
     fn open_global_search_result(
         &mut self,
         position: usize,
@@ -324,6 +347,13 @@ impl SettingsPanel {
             scheduled: false,
             label: entry.label,
         });
+        if entry.id.tab == SettingsTab::Interaction {
+            for surface in nyaterm_core::models::settings::action_layout::ActionSurface::ALL {
+                if entry.id.key == surface.settings_key() {
+                    self.action_layout_expanded = Some(surface);
+                }
+            }
+        }
         if entry.id.tab == SettingsTab::General && entry.id.key == "settings.connectionTypes" {
             self.connection_types_collapsed = false;
         }
@@ -412,11 +442,7 @@ impl NyaTermApp {
                 != Some(crate::models::WorkspaceTabId::settings_key().as_str())
             || window.has_active_nya_dialog(cx)
             || self.settings.theme_designer().open
-            || self
-                .settings
-                .keybinding_presentation()
-                .recording_id
-                .is_some()
+            || self.settings.keybinding_recording().is_some()
         {
             return false;
         }

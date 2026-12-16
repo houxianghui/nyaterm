@@ -11,6 +11,7 @@ use gpui::{
 use nyaterm_transport::TelnetSessionConfig;
 
 use crate::features::NyaTermApp;
+use crate::features::settings::KeybindingRecordingMode;
 use crate::features::terminal::TERMINAL_KEY_CONTEXT;
 use crate::features::test_support::app_with_visible_local_session;
 use crate::models::SessionLaunchConfig;
@@ -23,7 +24,7 @@ impl Render for CharacterInputHost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let input_entity = self.0.clone();
         self.0.update(cx, |app, cx| {
-            let focus = if app.settings.keybinding_recording_id().is_some() {
+            let focus = if app.settings.keybinding_recording().is_some() {
                 app.settings.keybinding_focus().clone()
             } else {
                 app.terminal.input.focus.clone()
@@ -35,8 +36,12 @@ impl Render for CharacterInputHost {
                 .on_key_down(cx.listener(|app, event, window, cx| {
                     app.handle_terminal_surface_key_down(event, window, cx);
                 }))
-                .on_key_up(cx.listener(|app, event: &KeyUpEvent, _, cx| {
-                    app.send_terminal_key_release_event(event, cx);
+                .on_key_up(cx.listener(|app, event: &KeyUpEvent, window, cx| {
+                    app.send_terminal_key_release_event(
+                        event,
+                        super::terminal_capslock(window),
+                        cx,
+                    );
                 }))
                 .child(
                     canvas(
@@ -284,6 +289,56 @@ fn assert_wire(
 }
 
 #[test]
+fn caps_lock_from_window_only_corrects_macos_text_and_kitty_events() {
+    with_character_input_host(|cx, app, ids, peers| {
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                let protocol = &mut app
+                    .terminal
+                    .view
+                    .views
+                    .get_mut(&ids[0])
+                    .unwrap()
+                    .protocol_state;
+                protocol.kitty_keyboard_report_all_keys_as_esc = true;
+                protocol.kitty_keyboard_report_event_types = true;
+                protocol.kitty_keyboard_report_associated_text = true;
+            });
+        });
+        for on in [true, false] {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::ModifiersChanged(gpui::ModifiersChangedEvent {
+                        modifiers: gpui::Modifiers::default(),
+                        capslock: gpui::Capslock { on },
+                    }),
+                    cx,
+                );
+                assert_eq!(window.capslock().on, on);
+            });
+            let mut event = character_event("a", Some("a"));
+            event.prefer_character_input = false;
+            assert!(!press(cx, event.clone()));
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyUp(KeyUpEvent {
+                        keystroke: event.keystroke,
+                    }),
+                    cx,
+                );
+            });
+            let (kitty, plain): (&[u8], &[u8]) = if on && cfg!(target_os = "macos") {
+                (b"\x1b[97;65:1;65u\x1b[97;65:3u", b"A")
+            } else {
+                (b"\x1b[97;1:1;97u\x1b[97;1:3u", b"a")
+            };
+            assert_wire(cx, app, &ids[..1], &mut peers[..1], kitty);
+            assert_wire(cx, app, &ids[1..], &mut peers[1..], plain);
+        }
+    });
+}
+
+#[test]
 fn altgr_commits_once_and_never_sends_physical_kitty_releases_to_sync_peers() {
     with_character_input_host(|cx, app, ids, peers| {
         // Exercise normal and Kitty sessions in the same synchronized group.
@@ -377,8 +432,10 @@ fn altgr_text_wins_over_shortcuts_but_real_ctrl_alt_shortcuts_and_recording_stil
         assert_wire(cx, app, ids, peers, b"");
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.settings
-                    .begin_keybinding_recording(ShortcutId::TerminalFind);
+                app.settings.begin_keybinding_recording(
+                    ShortcutId::TerminalFind,
+                    KeybindingRecordingMode::Replace,
+                );
                 window.focus(app.settings.keybinding_focus(), cx);
                 cx.notify();
             });

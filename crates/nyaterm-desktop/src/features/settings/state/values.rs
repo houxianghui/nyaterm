@@ -7,6 +7,14 @@ use nyaterm_core::{
 };
 
 impl SettingsFeatureState {
+    pub(in crate::features) fn edit_action_layout(
+        &mut self,
+        surface: nyaterm_core::models::settings::action_layout::ActionSurface,
+        edit: nyaterm_core::models::settings::action_layout::LayoutEdit,
+    ) -> bool {
+        self.summary.action_layouts.edit(surface, edit)
+    }
+
     pub(in crate::features) fn mark_draft_domain_dirty(
         &mut self,
         domain: SettingsPersistenceDomain,
@@ -233,6 +241,18 @@ impl SettingsFeatureState {
     }
     pub(in crate::features) fn toggle_terminal_bell(&mut self) {
         self.summary.terminal_bell_enabled = !self.summary.terminal_bell_enabled;
+    }
+
+    pub(in crate::features) fn toggle_terminal_tab_bell(&mut self) {
+        self.summary.terminal_tab_bell_enabled = !self.summary.terminal_tab_bell_enabled;
+    }
+
+    pub(in crate::features) fn toggle_terminal_tab_activity(&mut self) {
+        self.summary.terminal_tab_activity_enabled = !self.summary.terminal_tab_activity_enabled;
+    }
+
+    pub(in crate::features) fn toggle_terminal_taskbar_flash(&mut self) {
+        self.summary.terminal_taskbar_flash_enabled = !self.summary.terminal_taskbar_flash_enabled;
     }
 
     pub(in crate::features) fn toggle_terminal_zebra_stripes(&mut self) {
