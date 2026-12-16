@@ -577,17 +577,20 @@ fn keybinding_custom_only_toggles_without_clearing_recording() {
     let mut state = settings_state();
     assert!(!state.keybinding_presentation().custom_only);
 
-    state.begin_keybinding_recording(crate::shortcuts::ShortcutId::TerminalCopy);
-    state.set_pending_keybinding(Some(
-        crate::shortcuts::ShortcutBinding::parse("ctrl+shift+c").unwrap(),
-    ));
+    let shortcut_id = crate::shortcuts::ShortcutId::TerminalCopy;
+    state.begin_keybinding_recording(shortcut_id, KeybindingRecordingMode::Append);
+    state.set_pending_keybinding(crate::shortcuts::ShortcutBinding::parse("ctrl+shift+c").unwrap());
     state.set_keybinding_search("copy".to_string());
     state.toggle_keybinding_custom_only();
 
     let interaction = state.keybinding_presentation();
     assert!(interaction.custom_only);
-    assert_eq!(interaction.recording_id.as_deref(), Some("terminal.copy"));
-    assert_eq!(interaction.pending_keys.as_deref(), Some("ctrl+shift+c"));
+    let recording = interaction.recording.unwrap();
+    assert_eq!(recording.shortcut_id, shortcut_id);
+    assert_eq!(
+        interaction.pending_binding.unwrap().canonical(),
+        "ctrl+shift+c"
+    );
     assert_eq!(interaction.search_draft, "copy");
 
     state.set_keybindings(HashMap::new());
