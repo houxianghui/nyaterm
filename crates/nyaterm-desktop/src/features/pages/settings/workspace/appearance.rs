@@ -1300,6 +1300,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use gpui::{
         AppContext as _, Entity, ExternalPaths, FileDropEvent, IntoElement, ParentElement as _,
@@ -1659,7 +1660,25 @@ mod tests {
         assert_wallpaper_preview_visible(vcx, &panel, false);
         let paints_before_cache = paints.get();
 
-        vcx.run_until_parked();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            vcx.run_until_parked();
+            if vcx.update(|_, cx| app.read(cx).shell.wallpaper_asset().is_some()) {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let (requested, status) = vcx.update(|_, cx| {
+                    let app = app.read(cx);
+                    (
+                        app.shell
+                            .wallpaper_is_requested(&path.display().to_string()),
+                        app.shell.status().into_owned(),
+                    )
+                });
+                panic!("wallpaper asset did not load; requested={requested}, status={status}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
 
         vcx.update(|_, cx| {
             assert!(app.read(cx).shell.wallpaper_asset().is_some());
