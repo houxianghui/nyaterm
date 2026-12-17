@@ -109,7 +109,7 @@ impl NyaTermApp {
                 .key_char
                 .as_ref()
                 .is_some_and(|text| !text.is_empty()))
-            || self.terminal_prefers_option_text(&event.keystroke)
+            || self.terminal_prefers_option_text(&event.keystroke, cx)
         {
             if self
                 .terminal
