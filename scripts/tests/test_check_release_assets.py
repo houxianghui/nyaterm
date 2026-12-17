@@ -16,6 +16,16 @@ import check_release_assets  # noqa: E402
 
 class CheckReleaseAssetsTests(unittest.TestCase):
     def test_ci_asset_set_contains_only_windows_packages(self) -> None:
+        catalog = check_release_assets.artifact_catalog
+        package_native = check_release_assets.package_native
+        self.assertEqual(
+            {target for target, _ in catalog.packages("main-snapshot")},
+            set(package_native.CI_TARGETS),
+        )
+        self.assertEqual(
+            {target for target, _ in catalog.packages("2.1.3")},
+            set(package_native.TARGETS),
+        )
         self.assertEqual(
             check_release_assets.expected_artifacts("main-snapshot"),
             {

@@ -19,8 +19,15 @@ FOCAL_TARGETS = {
 
 
 def packages(artifact_version: str, *, include_focal: bool = False) -> dict[tuple[str, str], set[str]]:
+    # Snapshot packaging is intentionally Windows-only; tagged releases retain
+    # the full native matrix and its provenance requirements.
+    targets = (
+        package_native.CI_TARGETS
+        if artifact_version == "main-snapshot"
+        else package_native.TARGETS
+    )
     result = {(target, "native"): package_native.artifact_names(target, artifact_version)
-              for target in package_native.TARGETS}
+              for target in targets}
     if include_focal:
         for target in FOCAL_TARGETS:
             result[(target, "glibc231")] = names(target, "glibc231", artifact_version)
