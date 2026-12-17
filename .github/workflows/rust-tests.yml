@@ -13,7 +13,7 @@ on:
         default: false
         type: boolean
       tier:
-        description: Test tier ('full' runs all 6 matrix jobs; 'fast' runs full Linux plus OS-sensitive crates on Windows/macOS)
+        description: Test tier ('full' runs all 6 matrix jobs; 'fast' runs full Linux plus OS-sensitive crates on Windows/macOS; 'windows' runs windows-x64 and windows-desktop)
         required: false
         default: full
         type: string
@@ -47,9 +47,11 @@ jobs:
         # PR/push runs execute full Linux coverage plus OS-sensitive platform
         # crates on Windows and macOS without spinning up desktop runners there.
         label: >-
-          ${{ inputs.tier == 'fast' &&
-              fromJSON('["linux-x64","linux-desktop","macos-arm64","windows-x64"]') ||
-              fromJSON('["linux-x64","linux-desktop","macos-arm64","macos-desktop","windows-x64","windows-desktop"]') }}
+          ${{ inputs.tier == 'windows' &&
+              fromJSON('["windows-x64","windows-desktop"]') ||
+              inputs.tier == 'fast' &&
+                fromJSON('["linux-x64","linux-desktop","macos-arm64","windows-x64"]') ||
+                fromJSON('["linux-x64","linux-desktop","macos-arm64","macos-desktop","windows-x64","windows-desktop"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
