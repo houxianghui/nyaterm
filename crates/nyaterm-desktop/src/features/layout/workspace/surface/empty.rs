@@ -131,7 +131,7 @@ impl NyaTermApp {
                     .max_w(px(320.))
                     .px_4()
                     .text_center()
-                    .text_size(px(12.))
+                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                     .text_color(rgb(palette.text_dimmed))
                     .child(name),
             )

@@ -82,9 +82,13 @@ pub fn color_icon(path: &'static str, size_px: f32) -> Img {
 /// NyaTerm application icon: the fork's terminal icon PNG at 22% corner radius,
 /// matching the React line's `<img src={appIconUrl} className="rounded-[22%]">`.
 ///
-/// The palette is accepted for upstream call-site compatibility but unused:
-/// a full-color PNG cannot be tinted.
-pub fn nyaterm_app_icon(_palette: ThemePalette, size_px: f32) -> impl IntoElement {
+/// `_palette` and `_color` are accepted for upstream call-site compatibility:
+/// a full-color PNG cannot be tinted or recolored by the upstream gradient setting.
+pub fn nyaterm_app_icon(
+    _palette: ThemePalette,
+    _color: &nyaterm_core::themes::appearance::AppIconColor,
+    size_px: f32,
+) -> impl IntoElement + use<> {
     div()
         .size(px(size_px))
         .flex_none()

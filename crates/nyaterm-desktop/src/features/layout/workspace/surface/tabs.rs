@@ -258,8 +258,8 @@ impl NyaTermApp {
             .child(
                 div()
                     .min_w(px(12.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight(700.))
+                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.text_muted))
                     .child(format!("{tab_number}")),
             )
@@ -267,12 +267,8 @@ impl NyaTermApp {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .text_size(px(12.))
-                    .font_weight(if active {
-                        FontWeight(600.)
-                    } else {
-                        FontWeight(500.)
-                    })
+                    .text_size(nyaterm_ui::typography::UI_COMPACT_REMS)
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(if active {
                         rgb(palette.text)
                     } else {
@@ -466,8 +462,8 @@ impl NyaTermApp {
             .child(
                 div()
                     .min_w(px(12.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight(700.))
+                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(palette.text_muted))
                     .child(format!("{tab_number}")),
             )
@@ -475,12 +471,8 @@ impl NyaTermApp {
                 div()
                     .min_w_0()
                     .flex_1()
-                    .text_size(px(12.))
-                    .font_weight(if active {
-                        FontWeight(600.)
-                    } else {
-                        FontWeight(500.)
-                    })
+                    .text_size(nyaterm_ui::typography::UI_COMPACT_REMS)
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(accent))
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -617,10 +609,18 @@ impl NyaTermApp {
                     nyaterm_transport::SessionKind::Spice => "SPICE",
                     nyaterm_transport::SessionKind::AdbShell
                     | nyaterm_transport::SessionKind::AdbFiles
-                    | nyaterm_transport::SessionKind::AdbScreen => "Android",
+                    | nyaterm_transport::SessionKind::AdbScreen => "ADB",
                     nyaterm_transport::SessionKind::Ftp => "FTP",
                 };
                 resolve_connection_icon(Some(icon), kind)
+            })
+            .or_else(|| {
+                use nyaterm_transport::SessionKind;
+                matches!(
+                    session.kind,
+                    SessionKind::AdbShell | SessionKind::AdbFiles | SessionKind::AdbScreen
+                )
+                .then(|| resolve_connection_icon(None, "ADB"))
             });
         let is_locked = self.tab_tree_is_locked(&session.id);
         let drop_target_session_id = session.id.clone();
@@ -786,8 +786,8 @@ impl NyaTermApp {
                     .child(
                         div()
                             .min_w(px(12.))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight(600.))
+                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(palette.text_dimmed))
                             .child(format!("{tab_number}")),
                     )
@@ -800,12 +800,8 @@ impl NyaTermApp {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .text_size(px(12.))
-                                .font_weight(if is_active {
-                                    FontWeight(600.)
-                                } else {
-                                    FontWeight(500.)
-                                })
+                                .text_size(nyaterm_ui::typography::UI_COMPACT_REMS)
+                                .font_weight(FontWeight::NORMAL)
                                 .text_color(rgb(session_tab_title_color(
                                     &palette,
                                     is_active,
@@ -827,7 +823,11 @@ impl NyaTermApp {
                         // fixed width: it never shrinks, `text_ellipsis` never
                         // fires, and the close action is pushed past the
                         // capsule's clipped edge.
-                        .flexible_trigger(),
+                        .flexible_trigger()
+                        .suspended(
+                            self.session.dialog_tab_actions_target().is_some()
+                                || self.session.tab_drag_is_pending(),
+                        ),
                     )
                     .when(indicator == TabIndicator::Bell, |this| {
                         this.child(
@@ -1164,6 +1164,9 @@ impl NyaTermApp {
                 }
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Settings) => {
                     self.settings_strip_tab(index, index + 1, group_active.as_deref(), cx)
+                }
+                SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Assets) => {
+                    self.assets_strip_tab(index, index + 1, group_active.as_deref(), cx)
                 }
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Session(id)) => {
                     let Some(session) = self.session.session_info(&id) else {

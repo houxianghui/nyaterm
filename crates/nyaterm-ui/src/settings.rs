@@ -10,6 +10,10 @@ use gpui_kit::component::scroll::ScrollableElement;
 use crate::sizing::{radius_lg, radius_xl};
 use crate::theme::{ThemePalette, theme_palette};
 use crate::tooltip::NyaTooltip;
+use crate::typography::{
+    UI_BODY_REMS, UI_COMPACT_REMS, UI_PAGE_TITLE_REMS, UI_TITLE_REMS, UI_WEIGHT_ACTIVE,
+    UI_WEIGHT_HEADING,
+};
 
 type NyaSettingsSelectHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 type NyaSettingsGroupToggleHandler = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -393,13 +397,13 @@ fn settings_sidebar(params: SettingsSidebarParams) -> impl IntoElement {
         .flex()
         .flex_col()
         .border_r_1()
-        .border_color(rgba((palette.border << 8) | 0xb3))
+        .border_color(rgba(palette.hairline_border_rgba()))
         .bg(rgba((palette.surface_elevated << 8) | 0x33))
         .when_some(sidebar_title, |sidebar, title| {
             sidebar.child(settings_sidebar_header(palette, compact, title))
         })
         .when_some(search_control, |sidebar, search| {
-            sidebar.child(div().flex_none().px_3().pt_3().child(search))
+            sidebar.child(div().flex_none().px_3().pt_1().pb_1().child(search))
         })
         .child(
             div()
@@ -429,18 +433,16 @@ fn settings_sidebar_header(
     sidebar_title: SharedString,
 ) -> impl IntoElement {
     div()
-        .min_h(px(52.))
+        .min_h(px(48.))
         .flex_none()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2p5()
         .when(compact, |this| this.justify_center())
-        .when(!compact, |this| this.px_3())
-        .border_b_1()
-        .border_color(rgba((palette.border << 8) | 0xb3))
+        .when(!compact, |this| this.px_3().pt_2())
         .child(
             svg()
-                .size(px(20.))
+                .size(px(18.))
                 .flex_none()
                 .path("icons/settings.svg")
                 .text_color(rgb(palette.primary)),
@@ -450,8 +452,8 @@ fn settings_sidebar_header(
                 div()
                     .min_w_0()
                     .overflow_hidden()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(UI_TITLE_REMS)
+                    .font_weight(UI_WEIGHT_HEADING)
                     .text_color(rgb(palette.text))
                     .child(sidebar_title),
             )
@@ -512,8 +514,9 @@ fn group_header(
         div()
             .id(SharedString::from(format!("settings-group-{id}")))
             .mt(px(2.))
-            .h(px(36.))
-            .when(!compact, |this| this.px_3())
+            .min_h(px(34.))
+            .py_1()
+            .when(!compact, |this| this.px_2p5())
             .flex()
             .items_center()
             .when(compact, |this| this.justify_center())
@@ -527,8 +530,8 @@ fn group_header(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight(600.))
+                    .text_size(UI_BODY_REMS)
+                    .font_weight(UI_WEIGHT_ACTIVE)
                     .text_color(rgb(palette.text_muted))
                     .child(
                         svg()
@@ -581,8 +584,9 @@ fn settings_nav_item(
     div()
         .id(item.id)
         .mt(px(2.))
-        .h(px(if nested { 32. } else { 36. }))
-        .when(!compact, |this| this.px_3())
+        .min_h(px(if nested { 32. } else { 34. }))
+        .py_1()
+        .when(!compact, |this| this.px_2p5())
         .flex()
         .items_center()
         .when(compact, |this| this.justify_center())
@@ -595,7 +599,7 @@ fn settings_nav_item(
             rgba(0x00000000)
         })
         .bg(if selected {
-            rgba((palette.primary << 8) | 0x1f)
+            rgba((palette.primary << 8) | if palette.is_dark() { 0x24 } else { 0x18 })
         } else {
             rgba(0x00000000)
         })
@@ -604,16 +608,20 @@ fn settings_nav_item(
         } else {
             rgb(palette.text_muted)
         })
-        .text_size(px(if nested { 13. } else { 14. }))
-        .font_weight(if selected {
-            FontWeight(600.)
+        .text_size(if nested {
+            UI_COMPACT_REMS
         } else {
-            FontWeight(500.)
+            UI_BODY_REMS
+        })
+        .font_weight(if selected {
+            UI_WEIGHT_ACTIVE
+        } else {
+            FontWeight::NORMAL
         })
         .cursor_pointer()
         .hover(move |this| {
             this.bg(if selected {
-                rgba((palette.primary << 8) | 0x29)
+                rgba((palette.primary << 8) | if palette.is_dark() { 0x2e } else { 0x22 })
             } else {
                 rgb(palette.hover)
             })
@@ -625,7 +633,7 @@ fn settings_nav_item(
                 .flex_none()
                 .path(icon_path)
                 .text_color(if selected {
-                    rgb(palette.text)
+                    rgb(palette.primary)
                 } else {
                     rgb(palette.text_muted)
                 }),
@@ -682,8 +690,8 @@ fn settings_content_panel(
                                 div()
                                     .debug_selector(|| "settings-content-title".into())
                                     .mb(px(20.))
-                                    .text_size(px(22.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(UI_PAGE_TITLE_REMS)
+                                    .font_weight(UI_WEIGHT_HEADING)
                                     .child(active_title),
                             )
                         })

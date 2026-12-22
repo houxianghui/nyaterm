@@ -72,8 +72,8 @@ pub(super) fn security_type_chip(
         .flex()
         .items_center()
         .rounded(radius_sm())
-        .text_size(px(10.))
-        .font_weight(FontWeight(700.))
+        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
+        .font_weight(FontWeight::MEDIUM)
         .when(!disabled, |this| this.cursor_pointer())
         .text_color(if selected {
             rgb(palette.success)
@@ -217,7 +217,7 @@ pub(super) fn session_kind_icon_path(kind: SessionKind) -> &'static str {
         SessionKind::Spice => "icons/conn/spice.svg",
         SessionKind::Ftp => "icons/conn/ftp.svg",
         SessionKind::AdbShell | SessionKind::AdbFiles | SessionKind::AdbScreen => {
-            "icons/session/terminal.svg"
+            "icons/conn/terminal.svg"
         }
     }
 }

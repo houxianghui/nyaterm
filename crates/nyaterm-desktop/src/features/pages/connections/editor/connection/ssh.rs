@@ -24,9 +24,8 @@ use crate::models::{
 };
 
 use super::super::super::list::{
-    ConnectionEditorChoice, ConnectionEditorRenderContext, EDITOR_CONTROL_HEIGHT_PX,
-    connection_editor_select, editor_field, editor_stepper_field, editor_switch_row,
-    forwarding_endpoint_editor_field, required,
+    ConnectionEditorChoice, ConnectionEditorRenderContext, connection_editor_select, editor_field,
+    editor_stepper_field, editor_switch_row, forwarding_endpoint_editor_field, required,
 };
 
 use super::{ConnectionEditorSectionContext, recording::connection_editor_recording_section};
@@ -72,7 +71,7 @@ fn ssh_advanced_content(
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                         .text_color(rgb(palette.text_muted))
                         .child(description),
                 ),
@@ -206,7 +205,7 @@ pub(super) fn ssh_algorithm_list(
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .text_size(px(11.))
+                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                         .font_family(crate::features::shell::gpui_code_font_family())
                         .text_color(rgb(if enabled {
                             palette.text
@@ -222,7 +221,7 @@ pub(super) fn ssh_algorithm_list(
                     div()
                         .flex_none()
                         .whitespace_nowrap()
-                        .text_size(px(10.))
+                        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                         .text_color(rgb(risk_color))
                         .child(risk_label),
                 )
@@ -427,7 +426,7 @@ fn ssh_authentication(
                     .py_2()
                     .rounded(radius_md())
                     .bg(rgba((palette.accent << 8) | 0x18))
-                    .text_size(px(10.))
+                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                     .text_color(rgb(palette.text_muted))
                     .child(t!("dialog.noAuthenticationDescription")),
             )
@@ -468,7 +467,7 @@ fn ssh_authentication(
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.))
+                                            .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                             .text_color(rgb(palette.text_muted))
                                             .child(t!("dialog.sshAgentAuthDesc")),
                                     ),
@@ -477,7 +476,7 @@ fn ssh_authentication(
                                 div()
                                     .w(px(176.))
                                     .flex_none()
-                                    .h(px(EDITOR_CONTROL_HEIGHT_PX))
+                                    .h(px(fields.control_height))
                                     .child(NyaSelect::new(
                                         &fields.select(ConnectionEditorSelect::SshAgentEndpoint),
                                     )),
@@ -729,7 +728,7 @@ fn ssh_forwarding(
                                                     div()
                                                         .min_w_0()
                                                         .flex_1()
-                                                        .h(px(EDITOR_CONTROL_HEIGHT_PX))
+                                                        .h(px(fields.control_height))
                                                         .child(NyaSelect::new(
                                                             &fields.forwarding_endpoint_select(index),
                                                         )),
@@ -1163,6 +1162,24 @@ fn ssh_post_login(
                     fields,
                     cx,
                 ))
+                .child(editor_switch_row(
+                    palette,
+                    "connection-editor-post-login-escapes",
+                    t!("dialog.interpretEscapes"),
+                    editor.post_login_interpret_escapes,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_connection_editor_flag(
+                            ConnectionEditorToggle::PostLoginInterpretEscapes,
+                            cx,
+                        );
+                    }),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(gpui::rgb(palette.text_muted))
+                        .child(t!("dialog.escapeHint")),
+                )
                 .child(editor_stepper_field(
                     palette,
                     t!("dialog.postLoginDelay"),
@@ -1254,7 +1271,7 @@ fn ssh_terminal(
                                 .border_color(rgb(palette.warning))
                                 .bg(rgba((palette.warning << 8) | 0x18))
                                 .p_2()
-                                .text_size(px(10.))
+                                .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                 .text_color(rgb(palette.text_muted))
                                 .child(t!("dialog.sshNetworkDeviceLimitations",)),
                         )
@@ -1273,10 +1290,14 @@ fn ssh_terminal(
                     }),
                 ))
                 .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(rgb(palette.text_muted))
-                        .child(t!("dialog.sshCompatibilityModeDesc")),
+                    nyaterm_ui::presentation::forms::caption_with_help(
+                        palette,
+                        "connection-ssh-compatibility-help",
+                        t!("dialog.sshCompatibilityModeHint"),
+                        t!("dialog.sshCompatibilityModeDesc"),
+                    )
+                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
+                    .text_color(rgb(palette.text_muted)),
                 )
                 .child(editor_switch_row(
                     palette,
@@ -1473,7 +1494,7 @@ fn ssh_algorithms(
                 ))
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                         .text_color(rgb(palette.text_muted))
                         .child(mode_description),
                 )
@@ -1505,7 +1526,7 @@ fn ssh_algorithms(
                     ))
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                             .text_color(rgb(palette.warning))
                             .child(t!("dialog.allowShortRsaHostKeysDesc")),
                     )

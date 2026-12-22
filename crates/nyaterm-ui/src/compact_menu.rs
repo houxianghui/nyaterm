@@ -1,10 +1,12 @@
 use gpui::{
-    App, ClickEvent, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px, rgb, svg,
+    App, ClickEvent, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px, rems, rgb,
+    svg,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 
 use crate::radius_sm;
 use crate::theme::ThemePalette;
+use crate::typography::UI_COMPACT_REMS;
 
 type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -109,7 +111,7 @@ impl RenderOnce for NyaCompactMenuRow {
         let palette = self.palette;
         div()
             .group(group.clone())
-            .h(px(32.))
+            .h(rems(2.))
             .w_full()
             .flex_none()
             .flex()
@@ -147,7 +149,7 @@ impl RenderOnce for NyaCompactMenuRow {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_size(UI_COMPACT_REMS)
                                     .text_color(rgb(if self.current {
                                         palette.link
                                     } else {

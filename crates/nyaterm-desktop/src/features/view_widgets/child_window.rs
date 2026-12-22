@@ -28,7 +28,7 @@ pub(in crate::features) fn child_window_options(
     } else {
         None
     };
-    nyaterm_ui::child_window::shell::child_window_options(
+    let options = nyaterm_ui::child_window::shell::child_window_options(
         spec,
         parent,
         Some(
@@ -38,7 +38,8 @@ pub(in crate::features) fn child_window_options(
         ),
         decorations,
         cx,
-    )
+    );
+    crate::platform::app_icon::window_options(options, cx)
 }
 
 /// Open a secondary window with the shared native window configuration applied.

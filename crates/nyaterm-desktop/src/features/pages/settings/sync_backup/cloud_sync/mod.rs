@@ -7,7 +7,7 @@ use rust_i18n::t;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, IntoElement, SharedString, Window, div,
-    prelude::*, px, rgb, rgba,
+    prelude::*, rgb, rgba,
 };
 use nyaterm_core::{CloudConflictKind, CloudSyncSettings};
 use nyaterm_ui::NyaSelectOption;
@@ -173,7 +173,7 @@ impl SettingsPanel {
                     .child(
                         div()
                             .text_xs()
-                            .line_height(px(18.))
+                            .line_height(gpui::rems(1.125))
                             .text_color(rgb(palette.text_muted))
                             .child(preview.message.clone()),
                     ),
@@ -203,7 +203,7 @@ impl SettingsPanel {
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                     .text_color(rgb(palette.text_muted))
                     .child(format_cloud_provider(&preview.provider)),
             )
@@ -262,8 +262,8 @@ impl SettingsPanel {
             .when(overwrite_blocked, |this| {
                 this.child(
                     div()
-                        .text_size(px(11.))
-                        .line_height(px(16.))
+                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                        .line_height(gpui::rems(1.0))
                         .text_color(rgb(palette.warning))
                         .child(t!("settings.overwriteBlockedNotice")),
                 )
@@ -500,7 +500,7 @@ impl SettingsPanel {
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .text_size(px(12.))
+                                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                             .text_color(rgb(palette.text_muted))
                                             .child(t!("settings.syncMasterPasswordMissingDesc")),
                                     )
@@ -524,7 +524,7 @@ impl SettingsPanel {
                                     .bg(rgba((palette.warning << 8) | 0x14))
                                     .px_3()
                                     .py_2()
-                                    .text_size(px(12.))
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.text_muted))
                                     .child(message),
                             )
@@ -686,7 +686,7 @@ impl SettingsPanel {
                                     .bg(rgba((palette.warning << 8) | 0x14))
                                     .px_3()
                                     .py_2()
-                                    .text_size(px(12.))
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.text_muted))
                                     .child(message),
                             )
@@ -732,7 +732,7 @@ impl SettingsPanel {
                                     .bg(rgb(palette.surface_elevated))
                                     .px_3()
                                     .py_2()
-                                    .text_size(px(12.))
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.text_muted))
                                     .child(self.cloud_sync.status().to_string()),
                             )
@@ -809,7 +809,7 @@ impl SettingsPanel {
                             .px_4()
                             .py_5()
                             .text_center()
-                            .text_size(px(12.))
+                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                             .text_color(rgb(palette.text_muted))
                             .child(t!("settings.noSyncConflict"))
                             .into_any_element()
@@ -836,7 +836,7 @@ fn cloud_sync_conflict_stat(
         .p_3()
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .text_color(rgb(palette.text_muted))
                 .child(label),
         )
@@ -1000,7 +1000,7 @@ fn cloud_sync_status_item(
         .min_w_0()
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                 .font_weight(FontWeight(600.))
                 .text_color(rgb(palette.text_muted))
                 .child(label),
@@ -1008,7 +1008,7 @@ fn cloud_sync_status_item(
         .child(
             div()
                 .mt_1()
-                .text_size(px(12.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .text_color(rgb(palette.text))
                 .overflow_hidden()
                 .child(value),

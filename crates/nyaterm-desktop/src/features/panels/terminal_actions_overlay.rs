@@ -103,7 +103,7 @@ impl NyaTermApp {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .font_weight(FontWeight(800.))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(0xe5edf7))
                                             .child(t!("terminalActions.title")),
                                     )

@@ -6,11 +6,12 @@ pub use fitted_menu::FittedMenuRows;
 use fitted_menu::{ICON_SLOT, ITEM_GAP, ITEM_ICON, ITEM_TEXT};
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, IntoElement, SharedString, TextOverflow, Window, div,
-    prelude::*, px, rgb, svg,
+    prelude::*, px, rems, rgb, rgba, svg,
 };
 
 use crate::sizing::UiMetrics;
 use crate::theme::ThemePalette;
+use crate::typography::{UI_CAPTION_REMS, UI_MICRO_REMS, UI_WEIGHT_ACTIVE, UI_WEIGHT_HEADING};
 use crate::{radius_md, radius_sm};
 
 /// Tauri EmptyWorkspaceState row: action label (primary) + shortcut key chips.
@@ -36,30 +37,31 @@ fn shortcut_action_body(
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect();
-    let mut keys = div().flex().items_center().gap_1();
+    let mut keys = div().flex().flex_wrap().items_center().gap_1();
     for (index, part) in parts.into_iter().enumerate() {
         if index > 0 {
             keys = keys.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(UI_MICRO_REMS)
                     .text_color(rgb(palette.text_dimmed))
                     .child("+"),
             );
         }
         keys = keys.child(
             div()
-                .h(px(24.))
-                .min_w(px(28.))
-                .px_1()
+                .h(rems(1.5))
+                .min_w(rems(1.75))
+                .px_1p5()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(radius_sm())
                 .border_1()
-                .border_color(rgb(palette.border))
+                .border_b_2()
+                .border_color(rgba(palette.card_border_rgba()))
                 .bg(rgb(palette.surface_elevated))
-                .text_size(px(12.))
-                .font_weight(FontWeight(600.))
+                .text_size(UI_CAPTION_REMS)
+                .font_weight(UI_WEIGHT_ACTIVE)
                 .text_color(rgb(palette.text))
                 .child(part),
         );
@@ -71,9 +73,11 @@ fn shortcut_action_body(
         .flex()
         .items_center()
         .justify_between()
-        .gap_4()
+        .flex_wrap()
+        .gap_x_4()
+        .gap_y_1()
         .w_full()
-        .max_w(px(480.))
+        .max_w(rems(30.))
         .cursor_pointer()
         .child(
             div()
@@ -142,7 +146,7 @@ fn action_button_body(
         .child(
             div()
                 .text_xs()
-                .font_weight(FontWeight(800.))
+                .font_weight(UI_WEIGHT_HEADING)
                 .text_color(if enabled {
                     rgb(palette.text)
                 } else {
@@ -152,7 +156,7 @@ fn action_button_body(
         )
         .child(
             div()
-                .text_size(px(10.))
+                .text_size(UI_MICRO_REMS)
                 .text_color(rgb(palette.text_muted))
                 .child(detail),
         )
@@ -289,13 +293,14 @@ fn menu_item_body(
     div()
         .id(SharedString::from(id.clone()))
         .debug_selector(move || id.clone())
-        .h(px(28.))
+        .min_h(FittedMenuRows::ROW_HEIGHT)
+        .py_0p5()
         .flex_none()
         .px(ITEM_GAP)
         .flex()
         .items_center()
         .gap(ITEM_GAP)
-        .rounded_sm()
+        .rounded(px(5.))
         .text_size(ITEM_TEXT)
         .text_color(text_color)
         .opacity(if enabled { 1. } else { 0.5 })
@@ -318,7 +323,7 @@ fn menu_item_body(
             div()
                 .min_w_0()
                 .flex_1()
-                .when(single_line, |label| label.truncate())
+                .when(single_line || shortcut.is_some(), |label| label.truncate())
                 .child(label),
         )
         .when_some(shortcut, |this, shortcut| {
@@ -326,7 +331,8 @@ fn menu_item_body(
                 div()
                     .flex_none()
                     .pl_1()
-                    .text_xs()
+                    .whitespace_nowrap()
+                    .text_size(UI_CAPTION_REMS)
                     .text_color(icon_color)
                     .child(shortcut),
             )
@@ -334,7 +340,11 @@ fn menu_item_body(
 }
 
 pub fn menu_separator(palette: ThemePalette) -> impl IntoElement {
-    div().h(px(1.)).flex_none().my_1().bg(rgb(palette.border))
+    div()
+        .h(px(1.))
+        .flex_none()
+        .my(FittedMenuRows::PADDING)
+        .bg(rgba(palette.divider_border_rgba()))
 }
 
 /// Compact panel-header control. Disabled controls retain their click handler
@@ -493,8 +503,8 @@ fn panel_header_with_actions_body(
             div()
                 .min_w_0()
                 .truncate()
-                .text_size(px(11.))
-                .font_weight(FontWeight(700.))
+                .text_size(UI_CAPTION_REMS)
+                .font_weight(UI_WEIGHT_HEADING)
                 .text_color(rgb(palette.text_muted))
                 .child(title.to_uppercase()),
         )
@@ -503,7 +513,7 @@ fn panel_header_with_actions_body(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(UI_MICRO_REMS)
                     .text_color(rgb(palette.text_muted))
                     .opacity(0.85)
                     .child(meta),
@@ -558,7 +568,7 @@ fn conversation_panel_header_with_actions_body(
         .overflow_hidden()
         .whitespace_nowrap()
         .text_overflow(TextOverflow::Truncate("…".into()))
-        .text_size(px(11.))
+        .text_size(UI_CAPTION_REMS)
         .text_color(rgb(palette.text_muted))
         .child(title);
     panel_header_shell(
@@ -568,6 +578,9 @@ fn conversation_panel_header_with_actions_body(
         actions,
         metrics,
     )
+    // Keep the conversation actions and floating close control on one row at 160px.
+    .px(px(8.))
+    .gap_x(px(4.))
 }
 #[inline(never)]
 fn panel_header_shell(
@@ -747,7 +760,7 @@ mod tests {
         vcx.run_until_parked();
         for (id, expected_clicks) in [("enabled", 1), ("disabled", 1), ("shortcut", 2)] {
             let bounds = vcx.debug_bounds(id).unwrap();
-            assert_eq!(bounds.size.height, px(28.));
+            assert_eq!(bounds.size.height, px(30.));
             vcx.simulate_click(bounds.center(), Default::default());
             assert_eq!(clicks.get(), expected_clicks);
         }
