@@ -226,15 +226,19 @@ impl NyaTermApp {
             .items_center()
             .gap_2()
             .relative()
+            .border_1()
+            .border_color(if active {
+                rgb(palette.border)
+            } else {
+                rgba(0x00000000)
+            })
             .when(active, |this| {
-                this.border_1()
-                    .border_color(rgb(palette.border))
-                    .shadow_sm()
-                    .child(
-                        div()
-                            .debug_selector(|| format!("pending-session-tab-active-{request_id}"))
-                            .size(px(0.)),
-                    )
+                this.shadow_sm().child(
+                    div()
+                        .debug_selector(|| format!("pending-session-tab-active-{request_id}"))
+                        .absolute()
+                        .size(px(0.)),
+                )
             })
             .bg(if active {
                 rgb(palette.surface)
@@ -408,16 +412,22 @@ impl NyaTermApp {
             .items_center()
             .gap_2()
             .relative()
+            .border_1()
+            .border_color(if active {
+                rgb(palette.danger)
+            } else {
+                rgba(0x00000000)
+            })
             .when(active, |this| {
-                this.border_1()
-                    .border_color(rgb(palette.danger))
-                    .shadow_sm()
+                this.shadow_sm()
                     // Debug/test hook: must be a child element. Calling
                     // `debug_selector` on the tab itself would overwrite the
-                    // tab's own `failed-session-tab-*` selector.
+                    // tab's own `failed-session-tab-*` selector. Keep it
+                    // absolute so its zero size does not add a flex gap.
                     .child(
                         div()
                             .debug_selector(|| format!("failed-session-tab-active-{request_id}"))
+                            .absolute()
                             .size(px(0.)),
                     )
             })
@@ -758,9 +768,10 @@ impl NyaTermApp {
                         )
                     })
                     .when(is_active, |this| {
-                        this.border_1().border_color(rgba(0x00000000)).child(
+                        this.child(
                             div()
                                 .debug_selector(|| format!("session-tab-active-{session_id}"))
+                                .absolute()
                                 .size(px(0.)),
                         )
                     })

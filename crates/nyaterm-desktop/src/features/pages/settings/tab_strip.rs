@@ -124,9 +124,10 @@ impl NyaTermApp {
                 }),
             )
             .when(selected, |this| {
-                this.border_1().border_color(rgba(0x00000000)).child(
+                this.child(
                     div()
                         .debug_selector(|| "settings-tab-active".into())
+                        .absolute()
                         .size(px(0.)),
                 )
             })
