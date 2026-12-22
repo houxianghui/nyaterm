@@ -247,6 +247,16 @@ const KNOWN_FAILURES: &[(&str, &str)] = &[
     ("windterm-light", "activity_bar_separator/surface@0.65"),
     ("windterm-light", "settings_sidebar_border/surface@0.70"),
     ("windterm-light", "success/bg"),
+    // The VS Code Modern palettes keep their upstream border colors. Their
+    // raw and alpha-composited borders all miss the 1.5:1 threshold.
+    ("nya-modern-dark", "activity_bar_separator/surface@0.65"),
+    ("nya-modern-dark", "settings_sidebar_border/surface@0.70"),
+    ("nya-modern-dark", "border/bg"),
+    ("nya-modern-dark", "border/surface"),
+    ("nya-modern-light", "activity_bar_separator/surface@0.65"),
+    ("nya-modern-light", "settings_sidebar_border/surface@0.70"),
+    ("nya-modern-light", "border/bg"),
+    ("nya-modern-light", "border/surface"),
 ];
 
 #[test]
