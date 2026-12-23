@@ -5,7 +5,9 @@ use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::shell::session_tabs::SessionStripTabId;
-use crate::features::shell::{SessionTabDragPreview, WorkspaceTabDragPayload};
+use crate::features::shell::{
+    SessionTabDragPreview, WorkspaceTabDragPayload, workspace_tab_background,
+};
 use crate::models::WorkspaceTabId;
 
 fn key() -> String {
@@ -120,7 +122,8 @@ impl NyaTermApp {
         let key = key();
         let selected = active == Some(key.as_str());
         let tab_group = SharedString::from("assets-tab-group");
-        let hover_bg = self.shell_surface_color(palette.hover);
+        let tab_bg =
+            workspace_tab_background(selected, None, self.shell_surface_color(palette.bg).into());
         let click_key = key.clone();
         let drop_key = key.clone();
         let close_key = key.clone();
@@ -162,13 +165,8 @@ impl NyaTermApp {
                 !selected && !self.workspace_title_tabs_integrated(),
                 |this| this.border_b_1(),
             )
-            .bg(if selected {
-                self.shell_surface_color(palette.bg)
-            } else {
-                rgba(0x00000000)
-            })
+            .bg(tab_bg)
             .cursor_default()
-            .hover(move |this| this.bg(hover_bg))
             .tooltip(move |window, cx| NyaTooltip::new(title.clone()).build(window, cx))
             .on_click(cx.listener(move |app, _, _, cx| app.activate_workspace_tab(&click_key, cx)))
             .on_mouse_down(

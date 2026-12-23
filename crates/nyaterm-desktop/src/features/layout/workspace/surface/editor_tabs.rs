@@ -7,7 +7,9 @@ use nyaterm_ui::{NyaContextMenu, NyaMenuItem, NyaTooltip};
 use rust_i18n::t;
 
 use crate::features::NyaTermApp;
-use crate::features::shell::{SessionTabDragPreview, WorkspaceTabDragPayload};
+use crate::features::shell::{
+    SessionTabDragPreview, WorkspaceTabDragPayload, workspace_tab_background,
+};
 use crate::models::WorkspaceTabId;
 
 impl NyaTermApp {
@@ -26,7 +28,8 @@ impl NyaTermApp {
         let key = WorkspaceTabId::Editor(id).layout_key();
         let selected = active == Some(key.as_str());
         let tab_group = SharedString::from(format!("editor-tab-group-{}", document.id));
-        let hover_bg = self.shell_surface_color(palette.hover);
+        let tab_bg =
+            workspace_tab_background(selected, None, self.shell_surface_color(palette.bg).into());
         let click_key = key.clone();
         let close_key = key.clone();
         let drop_key = key.clone();
@@ -93,13 +96,8 @@ impl NyaTermApp {
                     .gap_2()
                     .relative()
                     .overflow_hidden()
-                    .bg(if selected {
-                        self.shell_surface_color(palette.bg)
-                    } else {
-                        rgba(0x00000000)
-                    })
+                    .bg(tab_bg)
                     .cursor_pointer()
-                    .hover(move |this| this.bg(hover_bg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activate_workspace_tab(&click_key, cx)
                     }))
@@ -303,7 +301,8 @@ impl NyaTermApp {
         let key = WorkspaceTabId::Note(id).layout_key();
         let selected = active == Some(key.as_str());
         let tab_group = SharedString::from(format!("note-tab-group-{}", note_id));
-        let hover_bg = self.shell_surface_color(palette.hover);
+        let tab_bg =
+            workspace_tab_background(selected, None, self.shell_surface_color(palette.bg).into());
         let click_key = key.clone();
         let close_key = key.clone();
         let middle_key = key.clone();
@@ -352,16 +351,11 @@ impl NyaTermApp {
                 !selected && !self.workspace_title_tabs_integrated(),
                 |this| this.border_b_1(),
             )
-            .bg(if selected {
-                self.shell_surface_color(palette.bg)
-            } else {
-                rgba(0x00000000)
-            })
+            .bg(tab_bg)
             .cursor_default()
             .when(is_drag_source, |this| {
                 this.opacity(if has_local_preview { 0. } else { 0.55 })
             })
-            .hover(move |this| this.bg(hover_bg))
             .tooltip(move |window, cx| NyaTooltip::new(title.clone()).build(window, cx))
             .on_click(cx.listener(move |app, _, _, cx| app.activate_workspace_tab(&click_key, cx)))
             .on_mouse_down(
@@ -540,7 +534,8 @@ impl NyaTermApp {
         let key = WorkspaceTabId::FileManager(id.clone()).layout_key();
         let selected = active == Some(key.as_str());
         let tab_group = SharedString::from(format!("file-manager-tab-group-{id}"));
-        let hover_bg = self.shell_surface_color(palette.hover);
+        let tab_bg =
+            workspace_tab_background(selected, None, self.shell_surface_color(palette.bg).into());
         let click_key = key.clone();
         let close_key = key.clone();
         let drop_key = key.clone();
@@ -593,13 +588,8 @@ impl NyaTermApp {
                     .gap_2()
                     .relative()
                     .overflow_hidden()
-                    .bg(if selected {
-                        self.shell_surface_color(palette.bg)
-                    } else {
-                        rgba(0x00000000)
-                    })
+                    .bg(tab_bg)
                     .cursor_pointer()
-                    .hover(move |this| this.bg(hover_bg))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activate_workspace_tab(&click_key, cx)
                     }))
@@ -718,7 +708,8 @@ impl NyaTermApp {
         let key = WorkspaceTabId::Browser(id.clone()).layout_key();
         let selected = active == Some(key.as_str());
         let tab_group = SharedString::from(format!("browser-tab-group-{}", id));
-        let hover_bg = self.shell_surface_color(palette.hover);
+        let tab_bg =
+            workspace_tab_background(selected, None, self.shell_surface_color(palette.bg).into());
         let click_key = key.clone();
         let close_key = key.clone();
         let middle_key = key.clone();
@@ -771,16 +762,11 @@ impl NyaTermApp {
                 !selected && !self.workspace_title_tabs_integrated(),
                 |this| this.border_b_1(),
             )
-            .bg(if selected {
-                self.shell_surface_color(palette.bg)
-            } else {
-                rgba(0x00000000)
-            })
+            .bg(tab_bg)
             .cursor_pointer()
             .when(is_drag_source, |this| {
                 this.opacity(if has_local_preview { 0. } else { 0.55 })
             })
-            .hover(move |this| this.bg(hover_bg))
             .tooltip(move |window, cx| NyaTooltip::new(title.clone()).build(window, cx))
             .on_click(cx.listener(move |app, _, _, cx| app.activate_workspace_tab(&click_key, cx)))
             .on_mouse_down(
