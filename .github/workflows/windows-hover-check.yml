@@ -1,0 +1,19 @@
+name: Windows Hover Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build Windows x64 package for the hover fix
+    uses: ./.github/workflows/native-package.yml
+    with:
+      labels: '["windows-x64"]'
+      source_sha: dee65c7dbe61d2d573c415002891eecec136dc81
+      version: '2.1.7'
+      artifact_version: main-snapshot
+      release_type: snapshot
+      artifact_prefix: main-snapshot
