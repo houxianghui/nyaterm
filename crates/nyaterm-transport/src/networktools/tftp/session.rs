@@ -162,9 +162,11 @@ fn receive_file(
     id: u64,
 ) -> TransferOutcome {
     if !ctx.config.allow_upload {
-        let _ = socket.send_to(
-            &packet::write_error(packet::ERR_ACCESS_VIOLATION, "upload is disabled"),
+        send_terminal_error(
+            socket,
             peer,
+            packet::ERR_ACCESS_VIOLATION,
+            "upload is disabled",
         );
         return failed("upload is disabled");
     }
@@ -421,6 +423,16 @@ fn tftp_error_reason(code: u16, message: &str) -> String {
     }
 }
 
+fn send_terminal_error(socket: &UdpSocket, peer: SocketAddr, code: u16, message: &str) {
+    let _ = socket.send_to(&packet::write_error(code, message), peer);
+    #[cfg(windows)]
+    {
+        // Closing a Windows UDP socket immediately after send_to can discard
+        // the queued datagram before the peer receives it.
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn send_path_error(socket: &UdpSocket, peer: SocketAddr, error: &TftpPathError) {
     let (code, message) = match error {
         TftpPathError::NotFound => (packet::ERR_FILE_NOT_FOUND, "file not found"),
@@ -431,7 +443,7 @@ fn send_path_error(socket: &UdpSocket, peer: SocketAddr, error: &TftpPathError) 
         }
         TftpPathError::Io(_) => (packet::ERR_NOT_DEFINED, "local error"),
     };
-    let _ = socket.send_to(&packet::write_error(code, message), peer);
+    send_terminal_error(socket, peer, code, message);
 }
 
 fn register_transfer(
