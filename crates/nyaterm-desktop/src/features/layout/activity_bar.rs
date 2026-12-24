@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gpui::{
     Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString, div, prelude::*,
-    px, relative, rgb, rgba, svg,
+    px, rgb, rgba, svg,
 };
 
 use crate::features::NyaTermApp;
@@ -17,8 +17,7 @@ use crate::models::{
 use nyaterm_ui::{NyaScrollable, NyaTooltip};
 use nyaterm_ui::{radius_md, radius_sm};
 
-/// Fork labels stay readable at 11px; upstream metrics still grow for large text.
-const ACTIVITY_BAR_LABEL_PX: f32 = 11.;
+/// Keep the fork's comfortable labeled-row height while upstream controls label typography.
 const ACTIVITY_BAR_MIN_LABELED_HEIGHT_PX: f32 = 54.;
 
 /// A visible press cue on top of the hover fill: hover darkened by ~4%.
@@ -815,8 +814,8 @@ impl NyaTermApp {
                 this.child(
                     div()
                         .w_full()
-                        .text_size(px(ACTIVITY_BAR_LABEL_PX))
-                        .line_height(relative(1.15))
+                        .text_size(nyaterm_ui::typography::UI_RAIL_LABEL_REMS)
+                        .line_height(nyaterm_ui::typography::UI_RAIL_LABEL_LINE)
                         .font_weight(FontWeight::MEDIUM)
                         .text_center()
                         .whitespace_normal()
@@ -1278,7 +1277,8 @@ mod tests {
         ];
 
         cx.update(|window, _| {
-            let font_size = gpui::px(super::ACTIVITY_BAR_LABEL_PX);
+            let font_size =
+                nyaterm_ui::typography::UI_RAIL_LABEL_REMS.to_pixels(window.rem_size());
             // 1px rail hairline border + 2px horizontal padding on each side.
             let standard_inner_w =
                 nyaterm_ui::sizing::UiMetrics::default().activity_bar_width(true) - 5.;
