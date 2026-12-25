@@ -24,7 +24,7 @@ pub(super) struct AiHistoryState {
 }
 impl AiFeatureState {
     pub(in crate::features) fn history_is_open(&self) -> bool {
-        self.history.open
+        self.history.open || self.run_center.open
     }
 
     pub(in crate::features) fn remember_history_focus(&mut self, focus: Option<FocusHandle>) {
@@ -112,8 +112,14 @@ impl AiFeatureState {
         true
     }
 
+    pub(in crate::features) fn close_run_center_for_attention(&mut self) {
+        self.history.open = false;
+        self.run_center.open = false;
+    }
+
     pub(in crate::features) fn close_history(&mut self) {
         self.history.open = false;
+        self.run_center.open = false;
         self.history.query.clear();
     }
 
@@ -127,8 +133,10 @@ impl AiFeatureState {
         self.history.open = !self.history.open;
         if self.history.open {
             self.discovery.menu_open = false;
+            self.run_center.open = false;
         } else {
             self.history.query.clear();
+            self.run_center.open = false;
         }
         self.history.open
     }

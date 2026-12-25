@@ -18,6 +18,7 @@ mod notes;
 mod panel;
 pub(in crate::features) mod presentation;
 mod provider_runtime;
+pub(in crate::features) mod run_center;
 mod skills;
 mod state;
 

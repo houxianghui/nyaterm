@@ -382,9 +382,12 @@ impl ConnectionStore {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ConnectionStore, MAX_EVENTS_PER_RUN, MAX_RUNS, StorageError};
     use nyaterm_core::ai::harness::AgentTaskStatus;
-    use nyaterm_core::ai::run_history::{AgentRunHistoryStatus, AgentRunSource};
+    use nyaterm_core::ai::run_history::{
+        AGENT_RUN_HISTORY_SCHEMA_VERSION, AgentRunEventRecord, AgentRunHistoryStatus,
+        AgentRunRecord, AgentRunSource,
+    };
     use nyaterm_core::test_support::TestTempDir;
 
     fn record(

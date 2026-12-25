@@ -123,6 +123,31 @@ impl AiFeatureState {
             .map(|native| native.run.request_context())
     }
 
+    pub(in crate::features) fn native_run_snapshot_for_ledger(
+        &self,
+        run_id: &str,
+    ) -> Option<(AgentRun, String)> {
+        let (native, ai_session_id) = if let Some(native) = &self.agent.native {
+            (native, self.chat.session_id.as_str())
+        } else {
+            self.inactive_scopes.values().find_map(|scope| {
+                scope
+                    .agent
+                    .native
+                    .as_ref()
+                    .map(|native| (native, scope.chat.session_id.as_str()))
+            })?
+        };
+        (native.run.id == run_id).then(|| (native.run.clone_for_ledger(), ai_session_id.to_owned()))
+    }
+
+    pub(in crate::features) fn active_native_run_id(&self) -> Option<&str> {
+        self.agent
+            .native
+            .as_ref()
+            .map(|native| native.run.id.as_str())
+    }
+
     pub(in crate::features) fn native_run_view(&self) -> Option<NativeRunView> {
         self.agent.native.as_ref().map(|native| NativeRunView {
             run_id: native.run.id.clone(),

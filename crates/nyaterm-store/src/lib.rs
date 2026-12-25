@@ -21,6 +21,7 @@ pub use runtime::{
     StoreRuntime, StoreSubmitError, StoreTask, StoreUiClient, store_mutation, store_request,
 };
 
+pub use nyaterm_core::ai::run_history::AgentRunCenterView;
 pub use storage::{
     ConfigBackupInfo, ConnectionStore, KnownHostCheck, KnownHostEntry, PreparedPortableImport,
     RdpCertificateMetadata, RdpKnownHostCheck, RemoteFileBackendCache, RemoteFileBackendCacheEntry,

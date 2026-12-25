@@ -31,6 +31,7 @@ impl NyaTermApp {
             .forget_owner(&format!("ai-session:{}", self.ai.chat_session_id()));
         let native_owner = self.ai.native_owner();
         self.ai.cancel_chat_and_agent();
+        self.record_native_run_ledger(cx);
         if let Some(owner) = native_owner {
             self.clear_capability_owner(&owner, cx);
         }
@@ -253,6 +254,7 @@ impl NyaTermApp {
                 self.ai.remember_skill(name.into());
             }
             self.ai.begin_native_run(request.clone());
+            self.record_native_run_ledger(cx);
             request.options.agent_context = self.ai.native_request_context();
             agent_history = self.ai.native_initial_history();
         }

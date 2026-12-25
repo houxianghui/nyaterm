@@ -148,6 +148,7 @@ impl NyaTermApp {
                     Ok(()) => self.record_native_control_audit("text_answer", true, cx),
                     Err(error) => self.ai.set_native_message(error),
                 }
+                self.record_native_run_ledger(cx);
                 if let Some(owner) = self.ai.ended_native_owner() {
                     self.clear_capability_owner(&owner, cx);
                 }
@@ -171,6 +172,7 @@ impl NyaTermApp {
                 }
                 let owner = self.ai.native_owner();
                 self.ai.cancel_chat_and_agent();
+                self.record_native_run_ledger(cx);
                 self.ai.set_native_message(error);
                 if let Some(owner) = owner {
                     self.clear_capability_owner(&owner, cx);
@@ -203,6 +205,7 @@ impl NyaTermApp {
                 let result = serde_json::from_value::<AgentPlan>(call.arguments.clone())
                     .map_err(|_| "Invalid plan".to_string())
                     .and_then(|plan| self.ai.update_native_plan(plan));
+                self.record_native_run_ledger(cx);
                 self.complete_native_control(
                     &run_id,
                     &call.id,
@@ -227,6 +230,7 @@ impl NyaTermApp {
                             .join("\n")
                     ));
                     self.persist_native_chat_projection(cx);
+                    self.record_native_run_ledger(cx);
                     self.upsert_ai_agent_step(
                         index,
                         crate::features::runtime_jobs::AiAgentStepStatus::Tool,
@@ -259,6 +263,7 @@ impl NyaTermApp {
                 );
                 match self.ai.finish_native_run(verification, answer.clone()) {
                     Ok(()) => {
+                        self.record_native_run_ledger(cx);
                         self.record_native_control_audit("final_answer", true, cx);
                         self.upsert_ai_agent_step(
                             index,
@@ -333,6 +338,7 @@ impl NyaTermApp {
                             this.ai.record_native_tool_output(&value);
                             if stop_run {
                                 this.ai.cancel_chat_and_agent();
+                                this.record_native_run_ledger(cx);
                                 this.clear_capability_owner(&format!("native:{callback_run}"), cx);
                             } else {
                                 this.start_native_agent_continuation(cx);

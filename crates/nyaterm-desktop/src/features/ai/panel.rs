@@ -37,6 +37,7 @@ pub(super) mod harness;
 pub(super) mod layout;
 mod messages;
 mod reasoning;
+pub(super) mod run_center;
 mod snapshot;
 mod texts;
 mod tool_call;
@@ -143,6 +144,7 @@ pub(in crate::features) struct AiPanelSnapshot {
     pub quoted_text: Option<String>,
     pub detected_error: Option<AiDetectedErrorState>,
     pub history_open: bool,
+    pub history_run_center: Option<nyaterm_store::AgentRunCenterView>,
     pub history_query: String,
     pub history_sessions: Arc<[AiSession]>,
     pub history_running_ids: Arc<[String]>,
@@ -564,6 +566,13 @@ impl AiPanel {
             .when(snapshot.history_open, |this| {
                 this.child(self.ai_history_popover(&snapshot, cx))
             })
+            .when(
+                snapshot
+                    .history_run_center
+                    .as_ref()
+                    .is_some_and(|view| view.open),
+                |this| this.child(self.ai_run_center_overlay(&snapshot, cx)),
+            )
             .into_any_element()
     }
 
@@ -1800,33 +1809,56 @@ impl AiPanel {
                     )
                     .child(
                         div()
-                            .id(SharedString::from("ai-history-clear-all"))
-                            .h(px(22.))
-                            .px_2()
-                            .rounded(radius_sm())
                             .flex()
                             .items_center()
-                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                            .text_color(if snapshot.history_actions_disabled {
-                                rgb(palette.border)
-                            } else {
-                                rgb(palette.text_muted)
-                            })
-                            .when(!snapshot.history_actions_disabled, |this| {
-                                this.cursor_pointer().hover(move |this| {
-                                    this.bg(rgb(palette.surface_elevated))
-                                        .text_color(rgb(palette.text))
-                                })
-                            })
-                            .on_click(cx.listener(|panel, _, window, cx| {
-                                panel.with_app(cx, |app, cx| {
-                                    if app.ai.history_actions_are_disabled() {
-                                        return;
-                                    }
-                                    app.open_ai_clear_history_confirm(window, cx);
-                                });
-                            }))
-                            .child(t!("ai.clearHistory")),
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(SharedString::from("ai-history-toggle-runs"))
+                                    .debug_selector(|| "ai-history-toggle-runs".to_string())
+                                    .h(px(22.))
+                                    .px_2()
+                                    .rounded(radius_sm())
+                                    .flex()
+                                    .items_center()
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                                    .text_color(rgb(palette.link))
+                                    .cursor_pointer()
+                                    .child("Runs")
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.with_app(cx, |app, cx| app.open_run_center(cx));
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from("ai-history-clear-all"))
+                                    .h(px(22.))
+                                    .px_2()
+                                    .rounded(radius_sm())
+                                    .flex()
+                                    .items_center()
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                                    .text_color(if snapshot.history_actions_disabled {
+                                        rgb(palette.border)
+                                    } else {
+                                        rgb(palette.text_muted)
+                                    })
+                                    .when(!snapshot.history_actions_disabled, |this| {
+                                        this.cursor_pointer().hover(move |this| {
+                                            this.bg(rgb(palette.surface_elevated))
+                                                .text_color(rgb(palette.text))
+                                        })
+                                    })
+                                    .on_click(cx.listener(|panel, _, window, cx| {
+                                        panel.with_app(cx, |app, cx| {
+                                            if app.ai.history_actions_are_disabled() {
+                                                return;
+                                            }
+                                            app.open_ai_clear_history_confirm(window, cx);
+                                        });
+                                    }))
+                                    .child(t!("ai.clearHistory")),
+                            ),
                     ),
             )
             .when(

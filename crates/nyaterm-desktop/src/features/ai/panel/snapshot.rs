@@ -104,6 +104,10 @@ impl NyaTermApp {
     }
 
     pub(in crate::features) fn flush_ai_panel_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.record_native_run_ledger(cx);
+        if self.ai.run_center.open {
+            self.refresh_run_center_attention(cx);
+        }
         self.ai.clear_panel_refresh_request();
         let snapshot = self.build_ai_panel_snapshot(cx);
         let panel = self.ai_panel.clone();
@@ -138,6 +142,7 @@ impl NyaTermApp {
     }
 
     fn build_ai_panel_snapshot(&mut self, cx: &mut Context<Self>) -> AiPanelSnapshot {
+        self.record_native_run_ledger(cx);
         let palette = self.theme_palette();
         let enabled = self.ai.settings_config().enabled;
         let agent_mode = self.ai.chat_run_mode() == AiMode::Agent;
@@ -440,6 +445,7 @@ impl NyaTermApp {
             quoted_text: self.ai.chat_quote().map(str::to_string),
             detected_error: self.ai.panel_detected_error().cloned(),
             history_open: self.ai.history_is_open(),
+            history_run_center: Some(self.ai.run_center.view()),
             history_query: self.ai.history_query().to_string(),
             history_sessions: self.ai.history_sessions().to_vec().into(),
             history_running_ids: self

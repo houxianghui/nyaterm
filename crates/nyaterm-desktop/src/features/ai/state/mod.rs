@@ -52,6 +52,7 @@ pub(in crate::features) struct AiFeatureState {
     agent: AiAgentState,
     agent_management: AgentManagementState,
     panel: AiPanelState,
+    pub(in crate::features) run_center: super::run_center::RunCenterState,
 }
 
 /// Focus handles the AI feature needs at construction time.
@@ -186,6 +187,7 @@ impl AiFeatureState {
                 composer_min_height: 0.,
                 composer_resize: None,
             },
+            run_center: Default::default(),
         }
     }
 }

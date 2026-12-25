@@ -264,7 +264,8 @@ impl NyaTermApp {
             .submit_task("ai-history-delete", move |_| {
                 store
                     .request_fn(StoreDomain::Ai, move |store| {
-                        store.delete_ai_session(&job_session_id)
+                        store.delete_ai_session(&job_session_id)?;
+                        store.delete_agent_runs_for_ai_session(&job_session_id)
                     })
                     .map_err(|error| error.to_string())
             });
@@ -303,7 +304,10 @@ impl NyaTermApp {
             .blocking_jobs
             .submit_task("ai-history-clear", move |_| {
                 store
-                    .request_fn(StoreDomain::Ai, |store| store.clear_ai_history())
+                    .request_fn(StoreDomain::Ai, |store| {
+                        store.clear_ai_history()?;
+                        store.clear_agent_runs()
+                    })
                     .map_err(|error| error.to_string())
             });
         cx.spawn(async move |this, cx| {

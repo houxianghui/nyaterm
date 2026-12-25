@@ -272,6 +272,63 @@ fn snapshot_refresh_does_not_switch_or_create_a_conversation() {
 }
 
 #[test]
+fn run_center_renders_read_only_interrupted_records_and_attention() {
+    use nyaterm_core::ai::run_history::{
+        AGENT_RUN_HISTORY_SCHEMA_VERSION, AgentRunAttentionItem, AgentRunCenterView,
+        AgentRunHistoryStatus, AgentRunRecord, AgentRunSource,
+    };
+
+    let root = TestConfigDir::new("nyaterm-ai-run-center");
+    let mut cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let (app, vcx) = compact_host(&mut cx, root.path());
+    let window_id = vcx.update(|_, cx| app.read(cx).workspace_id);
+    edit_panel_snapshot(&app, vcx, |snapshot| {
+        snapshot.history_open = false;
+        snapshot.history_run_center = Some(AgentRunCenterView {
+            open: true,
+            total: 1,
+            records: vec![AgentRunRecord {
+                schema_version: AGENT_RUN_HISTORY_SCHEMA_VERSION,
+                run_id: "run-readonly".into(),
+                ai_session_id: "ai-1".into(),
+                revision: 2,
+                source: AgentRunSource::Native,
+                target_label: Some("prod".into()),
+                created_at: 1,
+                updated_at: 2,
+                status: AgentRunHistoryStatus::Interrupted,
+                objective: "原计划会修改服务但进程中断".into(),
+                plan_tasks: Vec::new(),
+                plan_revision: 2,
+                used_steps: 1,
+                final_verification: None,
+            }],
+            attention: vec![AgentRunAttentionItem {
+                source: AgentRunSource::Acp,
+                window_id,
+                ai_session_id: "ai-other".into(),
+                summary: "其他窗口待审批".into(),
+            }],
+            ..Default::default()
+        });
+    });
+    assert!(vcx.debug_bounds("ai-run-center").is_some());
+    assert!(vcx.debug_bounds("ai-run-row-run-readonly").is_some());
+    assert!(vcx.debug_bounds("ai-run-attention").is_some());
+    let text = vcx.update(|_, cx| {
+        let snapshot = app.read(cx).ai_panel.read(cx).snapshot();
+        snapshot
+            .unwrap()
+            .history_run_center
+            .as_ref()
+            .unwrap()
+            .is_read_only("run-readonly")
+    });
+    assert!(text);
+}
+
+#[test]
 fn history_exposes_all_two_hundred_sessions_and_scrolls_in_a_short_panel() {
     for theme in ["github-dark", "github-light"] {
         let root = TestConfigDir::new("nyaterm-ai-history-list");

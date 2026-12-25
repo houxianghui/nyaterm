@@ -94,6 +94,47 @@ struct RecentActivationCache {
     order: VecDeque<[u8; 16]>,
 }
 
+impl DesktopController {
+    pub(crate) fn workspace_window_ids(&self) -> Vec<WorkspaceId> {
+        self.windows.keys().copied().collect()
+    }
+
+    pub(crate) fn workspace_app(
+        &self,
+        workspace_id: WorkspaceId,
+        cx: &gpui::App,
+    ) -> Option<gpui::Entity<crate::features::NyaTermApp>> {
+        self.windows
+            .get(&workspace_id)?
+            .shell
+            .upgrade()?
+            .read(cx)
+            .app
+            .clone()
+    }
+
+    pub(crate) fn focus_workspace_window(
+        &mut self,
+        workspace_id: WorkspaceId,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.windows.get(&workspace_id) else {
+            return false;
+        };
+        let mut focused = false;
+        let _ = entry.handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            cx.activate(true);
+            focused = true;
+        });
+        if focused {
+            self.most_recent_workspace_id = Some(workspace_id);
+            cx.notify();
+        }
+        focused
+    }
+}
+
 impl RecentActivationCache {
     fn remember(&mut self, id: [u8; 16]) -> bool {
         const CAPACITY: usize = ACTIVATION_QUEUE_CAPACITY * 4;

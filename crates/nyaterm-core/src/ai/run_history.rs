@@ -31,6 +31,37 @@ pub enum AgentRunHistoryStatus {
     Interrupted,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentRunCenterView {
+    pub open: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub records: Vec<AgentRunRecord>,
+    pub total: usize,
+    pub has_more: bool,
+    pub selected_run: Option<String>,
+    pub events: Vec<AgentRunEventRecord>,
+    pub events_loading: bool,
+    pub attention: Vec<AgentRunAttentionItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRunAttentionItem {
+    pub source: AgentRunSource,
+    pub window_id: crate::WorkspaceId,
+    pub ai_session_id: String,
+    pub summary: String,
+}
+
+impl AgentRunCenterView {
+    pub fn is_read_only(&self, run_id: &str) -> bool {
+        self.records
+            .iter()
+            .find(|record| record.run_id == run_id)
+            .is_some_and(|record| record.status == AgentRunHistoryStatus::Interrupted)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRunRecord {
@@ -135,7 +166,10 @@ pub fn sanitize_run_text(raw: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        AGENT_RUN_HISTORY_SCHEMA_VERSION, AgentRunEventRecord, AgentRunHistoryStatus,
+        AgentRunPlanTaskRecord, AgentRunRecord, AgentRunSource, sanitize_run_text,
+    };
     use crate::ai::harness::AgentTaskStatus;
 
     fn record(status: AgentRunHistoryStatus) -> AgentRunRecord {

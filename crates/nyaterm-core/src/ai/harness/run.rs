@@ -181,6 +181,23 @@ pub struct AgentRun {
 }
 
 impl AgentRun {
+    pub fn clone_for_ledger(&self) -> Self {
+        Self {
+            id: self.id.clone(),
+            objective: self.objective.clone(),
+            scope: self.scope.clone(),
+            status: self.status,
+            plan: self.plan.clone(),
+            final_verification: self.final_verification.clone(),
+            max_steps: self.max_steps,
+            used_steps: self.used_steps,
+            pending_active: self.pending_active,
+            questions: self.questions.clone(),
+            turns: Vec::new(),
+            seen_calls: std::collections::HashSet::new(),
+        }
+    }
+
     pub fn new(objective: String, scope: CapabilityScope, max_steps: u16) -> Self {
         Self {
             id: format!("run-{}", uuid::Uuid::new_v4()),
