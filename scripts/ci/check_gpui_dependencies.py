@@ -39,11 +39,17 @@ def problems(metadata: dict, gpui_revision: str, kit_revision: str) -> list[str]
         revision = kit_revision if name in KIT_PACKAGES else gpui_revision
         source = package.get("source") or ""
         parsed = urlsplit(source.removeprefix("git+"))
+        requested_revision = parse_qs(parsed.query).get("rev", [""])[0]
         if (
             not source.startswith("git+")
             or f"{parsed.scheme}://{parsed.netloc}{parsed.path}" != f"https://github.com/nyakang/{repository}"
-            or parse_qs(parsed.query).get("rev") != [revision]
-            or parsed.fragment != revision
+            or not revision
+            or len(revision) < 7
+            or not requested_revision
+            or not parsed.fragment
+            or not parsed.fragment.startswith(requested_revision)
+            or not requested_revision.startswith(revision)
+            or not parsed.fragment.startswith(revision)
         ):
             errors.append(f"{name} must resolve to nyakang/{repository}@{revision}; found {source or 'path dependency'}")
     return errors

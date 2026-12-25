@@ -46,6 +46,15 @@ class GpuiDependencyTests(unittest.TestCase):
         self.metadata["packages"][2]["source"] = self.metadata["packages"][2]["source"].replace(self.gpui, "c" * 40)
         self.assertTrue(any("gpui-macros" in e for e in self.errors()))
 
+    def test_short_manifest_revision_accepts_full_locked_commit(self):
+        self.gpui = "a" * 8
+        self.kit = "b" * 8
+        for package in self.metadata["packages"]:
+            revision = self.gpui if "nyakang/gpui?" in package["source"] else self.kit
+            full = ("a" * 40) if revision == self.gpui else ("b" * 40)
+            package["source"] = package["source"].replace(revision, full)
+        self.assertEqual(self.errors(), [])
+
     def test_inactive_optional_runtime_is_not_part_of_application_graph(self):
         for package in self.metadata["packages"]:
             package["version"] = "0.3.0"
