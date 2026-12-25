@@ -100,6 +100,20 @@ pub struct AgentRunPage {
     pub has_more: bool,
 }
 
+impl AgentRunHistoryStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed
+                | Self::Unverified
+                | Self::Blocked
+                | Self::Failed
+                | Self::Cancelled
+                | Self::Interrupted
+        )
+    }
+}
+
 impl AgentRunRecord {
     pub fn mark_interrupted_on_restart(&mut self) {
         if matches!(
@@ -151,7 +165,10 @@ mod tests {
     fn records_round_trip_without_execution_payloads() {
         let record = record(AgentRunHistoryStatus::Running);
         let text = serde_json::to_string(&record).unwrap();
-        assert_eq!(serde_json::from_str::<AgentRunRecord>(&text).unwrap(), record);
+        assert_eq!(
+            serde_json::from_str::<AgentRunRecord>(&text).unwrap(),
+            record
+        );
         for forbidden in [
             "provider_request",
             "thought",

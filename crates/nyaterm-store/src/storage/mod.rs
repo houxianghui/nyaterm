@@ -24,6 +24,7 @@ use nyaterm_core::{
     validate_ssh_agent_forwarding_config,
 };
 
+mod agent_runs;
 mod ai_attachments;
 mod ai_history;
 mod app_settings;
@@ -155,6 +156,10 @@ pub enum StorageError {
     NotRegularDatabase(PathBuf),
     #[error("unsupported NyaTerm database layout: {0}")]
     UnsupportedDatabaseLayout(PathBuf),
+    #[error("unsupported agent run history schema version: {0}")]
+    UnsupportedAgentRunSchema(u32),
+    #[error("agent run was deleted: {0}")]
+    DeletedAgentRun(String),
     #[error("failed to inspect database {path}: {source}")]
     InspectDatabase {
         path: PathBuf,
@@ -1581,6 +1586,8 @@ impl ConnectionStore {
             NOTES_TABLE.name(),
             NOTE_SUMMARIES_TABLE.name(),
             SETTINGS_TABLE.name(),
+            agent_runs::AGENT_RUNS_TABLE.name(),
+            agent_runs::AGENT_RUN_EVENTS_TABLE.name(),
             IDX_CONNECTIONS_BY_GROUP_TABLE.name(),
             IDX_CONNECTIONS_BY_LAST_USED_TABLE.name(),
             IDX_CONNECTIONS_BY_PROTOCOL_TABLE.name(),
@@ -1608,6 +1615,8 @@ impl ConnectionStore {
         txn.open_table(NOTES_TABLE)?;
         txn.open_table(NOTE_SUMMARIES_TABLE)?;
         txn.open_table(SETTINGS_TABLE)?;
+        txn.open_table(agent_runs::AGENT_RUNS_TABLE)?;
+        txn.open_table(agent_runs::AGENT_RUN_EVENTS_TABLE)?;
         txn.open_table(IDX_CONNECTIONS_BY_GROUP_TABLE)?;
         txn.open_table(IDX_CONNECTIONS_BY_LAST_USED_TABLE)?;
         txn.open_table(IDX_CONNECTIONS_BY_PROTOCOL_TABLE)?;
