@@ -3,6 +3,7 @@ pub mod completion;
 pub mod external_agents;
 pub mod proxy;
 pub mod reasoning_text;
+pub mod run_history;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
