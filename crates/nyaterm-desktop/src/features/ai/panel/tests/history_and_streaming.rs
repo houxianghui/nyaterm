@@ -282,7 +282,6 @@ fn run_center_renders_read_only_interrupted_records_and_attention() {
     let mut cx = TestAppContext::single();
     let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
     let (app, vcx) = compact_host(&mut cx, root.path());
-    let window_id = vcx.update(|_, cx| app.read(cx).workspace_id);
     edit_panel_snapshot(&app, vcx, |snapshot| {
         snapshot.history_open = false;
         snapshot.history_run_center = Some(AgentRunCenterView {
@@ -306,7 +305,7 @@ fn run_center_renders_read_only_interrupted_records_and_attention() {
             }],
             attention: vec![AgentRunAttentionItem {
                 source: AgentRunSource::Acp,
-                window_id,
+                window_id: nyaterm_core::WorkspaceId::legacy(),
                 ai_session_id: "ai-other".into(),
                 summary: "其他窗口待审批".into(),
             }],

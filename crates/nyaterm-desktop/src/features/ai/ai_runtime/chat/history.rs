@@ -64,10 +64,12 @@ impl NyaTermApp {
         });
         cx.spawn(async move |this, cx| {
             let result = await_blocking_job(task).await.and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                if this.ai.finish_history_session_list(job_id, result) {
-                    this.defer_ai_panel_snapshot_flush(cx);
-                }
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.ai.finish_history_session_list(job_id, result) {
+                        this.defer_ai_panel_snapshot_flush(cx);
+                    }
+                });
             });
         })
         .detach();
@@ -154,12 +156,15 @@ impl NyaTermApp {
             });
         cx.spawn(async move |this, cx| {
             let mut result = await_blocking_job(task).await.and_then(|result| result);
-            let still_current = this
-                .update(cx, |this, _| {
-                    this.ai
-                        .history_load_is_current(job_id, &source_scope, &source_session_id)
-                        && scope_epoch.load(Ordering::Acquire) == expected_epoch
+            let still_current = cx
+                .update(|cx| {
+                    this.update(cx, |this, _| {
+                        this.ai
+                            .history_load_is_current(job_id, &source_scope, &source_session_id)
+                            && scope_epoch.load(Ordering::Acquire) == expected_epoch
+                    })
                 })
+                .ok()
                 .unwrap_or(false);
             if !still_current {
                 result = Err("AI session load cancelled after switching terminal".to_string());
@@ -168,31 +173,45 @@ impl NyaTermApp {
                 let target_session_id = session_id.clone();
                 let binding_store = store.clone();
                 let binding_epoch = std::sync::Arc::clone(&scope_epoch);
-                let binding_task = this.update(cx, |this, _| {
-                    this.blocking_jobs
-                        .submit_task("ai-history-rebind", move |_| {
-                            binding_store
-                                .request_fn(StoreDomain::Ai, move |store| {
-                                    if binding_epoch.load(Ordering::Acquire) != expected_epoch {
-                                        return Err(nyaterm_store::StorageError::InvalidData(
-                                            "AI session load cancelled after switching terminal"
-                                                .to_string(),
-                                        ));
-                                    }
-                                    store.rebind_ai_session(&target_session_id, owner_scope)
-                                })
-                                .map_err(|error| error.to_string())
+                let binding_task = cx
+                    .update(|cx| {
+                        this.update(cx, |this, _| {
+                            this.blocking_jobs.submit_task(
+                                "ai-history-rebind",
+                                move |_| {
+                                    binding_store
+                                        .request_fn(StoreDomain::Ai, move |store| {
+                                            if binding_epoch.load(Ordering::Acquire)
+                                                != expected_epoch
+                                            {
+                                                return Err(
+                                                    nyaterm_store::StorageError::InvalidData(
+                                                        "AI session load cancelled after switching terminal"
+                                                            .to_string(),
+                                                    ),
+                                                );
+                                            }
+                                            store.rebind_ai_session(&target_session_id, owner_scope)
+                                        })
+                                        .map_err(|error| error.to_string())
+                                },
+                            )
                         })
-                });
+                    })
+                    .ok();
+                let binding_task = match binding_task {
+                    Some(Ok(task)) => Some(task),
+                    _ => None,
+                };
                 match binding_task {
-                    Ok(task) => match await_blocking_job(task).await.and_then(|result| result) {
+                    Some(task) => match await_blocking_job(Ok(task)).await.and_then(|result| result) {
                         Ok(session) => Some(session),
                         Err(error) => {
                             result = Err(error);
                             None
                         }
                     },
-                    Err(_) => {
+                    None => {
                         result = Err("AI session load was interrupted".to_string());
                         None
                     }
@@ -200,45 +219,47 @@ impl NyaTermApp {
             } else {
                 None
             };
-            let _ = this.update(cx, |this, cx| {
-                let valid =
-                    this.ai
-                        .history_load_is_current(job_id, &source_scope, &source_session_id)
-                        && scope_epoch.load(Ordering::Acquire) == expected_epoch;
-                let loaded = valid && result.is_ok();
-                let loaded_status = format!("loaded AI session {}", compact_id(&session_id));
-                if loaded {
-                    this.ai.release_ai_session(&session_id);
-                }
-                let target_session_id = session_id.clone();
-                let before = this.ai_header_presentation();
-                if this.ai.finish_history_message_load(
-                    job_id,
-                    &source_session_id,
-                    session_id,
-                    if valid {
-                        result
-                    } else {
-                        Err("AI session load cancelled after switching terminal".to_string())
-                    },
-                    loaded_status,
-                ) {
-                    if loaded && let Some(rebound) = rebound {
-                        this.ai.replace_history_session(rebound);
-                    }
-                    if loaded
-                        && this.ai.chat_session_id() == target_session_id
-                        && let Some(kind) = loaded_kind
-                    {
-                        this.ai.apply_loaded_session_kind(kind);
-                    }
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let valid =
+                        this.ai
+                            .history_load_is_current(job_id, &source_scope, &source_session_id)
+                            && scope_epoch.load(Ordering::Acquire) == expected_epoch;
+                    let loaded = valid && result.is_ok();
+                    let loaded_status = format!("loaded AI session {}", compact_id(&session_id));
                     if loaded {
-                        let draft = this.ai.chat_prompt_draft().to_string();
-                        this.reset_text_input("ai.chat.prompt", &draft, cx);
+                        this.ai.release_ai_session(&session_id);
                     }
-                    this.defer_ai_panel_snapshot_flush(cx);
-                    this.notify_root_if_ai_header_changed(before, cx);
-                }
+                    let target_session_id = session_id.clone();
+                    let before = this.ai_header_presentation();
+                    if this.ai.finish_history_message_load(
+                        job_id,
+                        &source_session_id,
+                        session_id,
+                        if valid {
+                            result
+                        } else {
+                            Err("AI session load cancelled after switching terminal".to_string())
+                        },
+                        loaded_status,
+                    ) {
+                        if loaded && let Some(rebound) = rebound {
+                            this.ai.replace_history_session(rebound);
+                        }
+                        if loaded
+                            && this.ai.chat_session_id() == target_session_id
+                            && let Some(kind) = loaded_kind
+                        {
+                            this.ai.apply_loaded_session_kind(kind);
+                        }
+                        if loaded {
+                            let draft = this.ai.chat_prompt_draft().to_string();
+                            this.reset_text_input("ai.chat.prompt", &draft, cx);
+                        }
+                        this.defer_ai_panel_snapshot_flush(cx);
+                        this.notify_root_if_ai_header_changed(before, cx);
+                    }
+                });
             });
         })
         .detach();
@@ -271,18 +292,20 @@ impl NyaTermApp {
             });
         cx.spawn(async move |this, cx| {
             let result = await_blocking_job(task).await.and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                let before = this.ai_header_presentation();
-                if let Some(succeeded) =
-                    this.ai
-                        .finish_history_session_delete(job_id, &session_id, result)
-                {
-                    if succeeded {
-                        this.refresh_ai_usage_counts(cx);
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let before = this.ai_header_presentation();
+                    if let Some(succeeded) =
+                        this.ai
+                            .finish_history_session_delete(job_id, &session_id, result)
+                    {
+                        if succeeded {
+                            this.refresh_ai_usage_counts(cx);
+                        }
+                        this.defer_ai_panel_snapshot_flush(cx);
+                        this.notify_root_if_ai_header_changed(before, cx);
                     }
-                    this.defer_ai_panel_snapshot_flush(cx);
-                    this.notify_root_if_ai_header_changed(before, cx);
-                }
+                });
             });
         })
         .detach();
@@ -312,18 +335,20 @@ impl NyaTermApp {
             });
         cx.spawn(async move |this, cx| {
             let result = await_blocking_job(task).await.and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                let before = this.ai_header_presentation();
-                if let Some(succeeded) =
-                    this.ai
-                        .finish_history_clear(job_id, &source_session_id, result)
-                {
-                    if succeeded {
-                        this.refresh_ai_usage_counts(cx);
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    let before = this.ai_header_presentation();
+                    if let Some(succeeded) =
+                        this.ai
+                            .finish_history_clear(job_id, &source_session_id, result)
+                    {
+                        if succeeded {
+                            this.refresh_ai_usage_counts(cx);
+                        }
+                        this.defer_ai_panel_snapshot_flush(cx);
+                        this.notify_root_if_ai_header_changed(before, cx);
                     }
-                    this.defer_ai_panel_snapshot_flush(cx);
-                    this.notify_root_if_ai_header_changed(before, cx);
-                }
+                });
             });
         })
         .detach();
@@ -348,10 +373,12 @@ impl NyaTermApp {
         });
         cx.spawn(async move |this, cx| {
             let result = await_blocking_job(task).await.and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                if this.ai.finish_history_usage_counts(job_id, result) {
-                    this.defer_ai_panel_snapshot_flush(cx);
-                }
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.ai.finish_history_usage_counts(job_id, result) {
+                        this.defer_ai_panel_snapshot_flush(cx);
+                    }
+                });
             });
         })
         .detach();

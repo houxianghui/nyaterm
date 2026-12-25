@@ -281,10 +281,12 @@ impl NyaTermApp {
         });
         cx.spawn(async move |this, cx| {
             let result = await_blocking_job(task).await.and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                if this.ai.run_center.finish_load(generation, result) {
-                    this.defer_ai_panel_snapshot_flush(cx);
-                }
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this.ai.run_center.finish_load(generation, result) {
+                        this.defer_ai_panel_snapshot_flush(cx);
+                    }
+                });
             });
         })
         .detach();
@@ -309,14 +311,16 @@ impl NyaTermApp {
             });
         cx.spawn(async move |this, cx| {
             let result = await_blocking_job(task).await.and_then(|result| result);
-            let _ = this.update(cx, |this, cx| {
-                if this
-                    .ai
-                    .run_center
-                    .finish_detail_load(generation, &run_id, result)
-                {
-                    this.defer_ai_panel_snapshot_flush(cx);
-                }
+            cx.update(|cx| {
+                let _ = this.update(cx, |this, cx| {
+                    if this
+                        .ai
+                        .run_center
+                        .finish_detail_load(generation, &run_id, result)
+                    {
+                        this.defer_ai_panel_snapshot_flush(cx);
+                    }
+                });
             });
         })
         .detach();
@@ -339,11 +343,10 @@ impl NyaTermApp {
             })
             .collect::<Vec<_>>();
         let mut attention = Vec::new();
-        if self.ai.run_center.open {
-            attention = self.ai.run_center.attention.clone();
-            attention.retain(|item| item.window_id != self.workspace_id);
-        }
         for (window_id, app) in apps {
+            if window_id == self.workspace_id {
+                continue;
+            }
             let app = app.read(cx);
             for scope in app.workspace_pending_ai_scopes() {
                 attention.push(AgentRunAttentionItem {
@@ -483,11 +486,13 @@ impl NyaTermApp {
                 .and_then(|result| result)
                 .is_err()
             {
-                let _ = this.update(cx, |this, _| {
-                    let run_id = this.ai.active_native_run_id().map(str::to_owned);
-                    if let Some(run_id) = run_id {
-                        this.ai.run_center.retry_native_update(&run_id);
-                    }
+                cx.update(|cx| {
+                    let _ = this.update(cx, |this, _| {
+                        let run_id = this.ai.active_native_run_id().map(str::to_owned);
+                        if let Some(run_id) = run_id {
+                            this.ai.run_center.retry_native_update(&run_id);
+                        }
+                    });
                 });
             }
         })
