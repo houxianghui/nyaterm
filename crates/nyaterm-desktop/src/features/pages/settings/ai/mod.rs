@@ -38,7 +38,7 @@ fn ai_card(
                     div()
                         .min_w_0()
                         .flex_1()
-                        .text_size(px(14.))
+                        .text_size(nyaterm_ui::typography::UI_BODY_REMS)
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
