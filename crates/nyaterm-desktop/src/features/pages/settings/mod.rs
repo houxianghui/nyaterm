@@ -84,7 +84,7 @@ pub(super) fn settings_form_section_with_action(
                             .when_some(title, |this, title| {
                                 this.child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(nyaterm_ui::typography::UI_BODY_REMS)
                                         .font_weight(FontWeight(600.))
                                         .text_color(rgb(palette.text))
                                         .child(title),
@@ -93,7 +93,7 @@ pub(super) fn settings_form_section_with_action(
                             .when_some(desc, |this, desc| {
                                 this.child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                         .text_color(rgb(palette.text_dimmed))
                                         .child(desc),
                                 )
