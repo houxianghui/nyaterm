@@ -16,6 +16,12 @@ fn search_matches_names_in_chinese_and_english_and_requires_every_word() {
         entries[results[0]].id,
         SettingsItemId::new(SettingsTab::General, "settings.language")
     );
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry.id.key == "settings.appIconColor"),
+        "the retired icon color control must not remain searchable"
+    );
 }
 
 #[test]

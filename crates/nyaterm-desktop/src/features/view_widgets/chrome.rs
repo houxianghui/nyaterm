@@ -8,17 +8,14 @@ use crate::theme::ThemePalette;
 use crate::window_chrome::WindowChrome;
 use nyaterm_ui::radius_md;
 
-pub(in crate::features) fn logo_mark(
-    palette: ThemePalette,
-    color: &nyaterm_core::themes::appearance::AppIconColor,
-) -> impl IntoElement + use<> {
+pub(in crate::features) fn logo_mark(palette: ThemePalette) -> impl IntoElement + use<> {
     div()
         .size(px(22.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .child(nyaterm_ui::icons::nyaterm_app_icon(palette, color, 22.))
+        .child(nyaterm_ui::icons::nyaterm_app_icon(palette, 22.))
 }
 
 /// Paint the workspace corners that a background layer actually touches.

@@ -941,35 +941,33 @@ fn dragging_font_handles_reorders_only_the_target_stack_and_saves_on_apply() {
 }
 
 #[test]
-fn icon_color_cards_update_the_appearance_draft() {
+fn app_icon_color_cards_are_hidden_but_the_saved_preference_is_preserved() {
     use nyaterm_core::themes::appearance::AppIconColor;
-    let dir = TestConfigDir::new("nyaterm-icon-cards");
+    let dir = TestConfigDir::new("nyaterm-icon-cards-hidden");
     let mut cx = TestAppContext::single();
     let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
     let (app, vcx) = hosted(&mut cx, dir.path());
+    app.update(vcx, |app, _| {
+        let mut summary = app.settings.summary().clone();
+        summary.app_icon_color = AppIconColor::Blue;
+        app.settings.replace_summary(summary);
+    });
     activate(&app, vcx, SettingsTab::Appearance);
     draw(&app, vcx);
-    for (name, color) in [
-        ("app-icon-blue", AppIconColor::Blue),
-        ("app-icon-black_gold", AppIconColor::BlackGold),
-        ("app-icon-theme", AppIconColor::Theme),
-    ] {
-        let bounds = vcx.debug_bounds(name).expect("visible icon card");
-        vcx.simulate_click(bounds.center(), Modifiers::default());
-        draw(&app, vcx);
-        vcx.update(|_, cx| {
-            let app = app.read(cx);
-            assert_eq!(app.settings.summary().app_icon_color, color);
-            assert_eq!(
-                app.settings_panel
-                    .read(cx)
-                    .settings
-                    .summary()
-                    .app_icon_color,
-                color
-            );
-        });
+
+    for name in ["app-icon-blue", "app-icon-black_gold", "app-icon-theme"] {
+        assert!(
+            vcx.debug_bounds(name).is_none(),
+            "retired icon color card must stay hidden: {name}"
+        );
     }
+    vcx.update(|_, cx| {
+        assert_eq!(
+            app.read(cx).settings.summary().app_icon_color,
+            AppIconColor::Blue,
+            "hiding the retired control must not rewrite persisted settings"
+        );
+    });
 }
 
 #[test]
