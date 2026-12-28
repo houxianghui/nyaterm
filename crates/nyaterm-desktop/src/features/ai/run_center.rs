@@ -464,6 +464,10 @@ impl NyaTermApp {
     ) {
         let pending = Arc::clone(&self.ai.run_center.pending_writes);
         let store = self.store_blocking_client();
+        // Capture the run this update belongs to: by the time the write fails,
+        // the active run may have changed (terminal, user switched terminals),
+        // and the retry must reset that run's fingerprint, not the active one's.
+        let failed_run_id = update.record.run_id.clone();
         let task = self
             .blocking_jobs
             .submit_task("agent-run-ledger", move |_| {
@@ -488,10 +492,7 @@ impl NyaTermApp {
             {
                 cx.update(|cx| {
                     let _ = this.update(cx, |this, _| {
-                        let run_id = this.ai.active_native_run_id().map(str::to_owned);
-                        if let Some(run_id) = run_id {
-                            this.ai.run_center.retry_native_update(&run_id);
-                        }
+                        this.ai.run_center.retry_native_update(&failed_run_id);
                     });
                 });
             }
@@ -567,5 +568,30 @@ mod tests {
         assert!(!record.objective.contains("secret-token-value"));
         assert!(record.objective.chars().count() <= MAX_AGENT_RUN_TEXT_CHARS);
         assert_eq!(record.ai_session_id, "ai-1");
+    }
+
+    #[test]
+    fn update_carries_its_own_run_id_for_failure_retry() {
+        let mut state = RunCenterState::default();
+        let mut run = run();
+        run.status = AgentRunStatus::WaitingForUser;
+        let update = state
+            .next_native_update(&run, "ai-1", Some("prod".into()), 10)
+            .unwrap();
+        // The retry path must reset the fingerprint of the run this update
+        // belongs to — not whatever run is active when the write fails —
+        // so a background run's terminal state is not silently lost.
+        assert_eq!(update.record.run_id, run.id);
+        assert!(
+            state
+                .next_native_update(&run, "ai-1", Some("prod".into()), 11)
+                .is_none()
+        );
+        state.retry_native_update(&update.record.run_id);
+        assert!(
+            state
+                .next_native_update(&run, "ai-1", Some("prod".into()), 12)
+                .is_some()
+        );
     }
 }

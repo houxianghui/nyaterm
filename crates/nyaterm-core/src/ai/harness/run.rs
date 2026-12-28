@@ -181,7 +181,20 @@ pub struct AgentRun {
 }
 
 impl AgentRun {
+    /// Cheap projection for the ledger: drops completed turn history (the store
+    /// already holds those events) but keeps the pending call visible so run
+    /// snapshots can name the tool the run is waiting on.
     pub fn clone_for_ledger(&self) -> Self {
+        let pending_turn = self.turns.last().and_then(|turn| {
+            let index = turn.results.len();
+            if index >= turn.batch.calls.len() {
+                return None;
+            }
+            Some(AgentTurnRecord {
+                batch: turn.batch.clone(),
+                results: turn.results.clone(),
+            })
+        });
         Self {
             id: self.id.clone(),
             objective: self.objective.clone(),
@@ -193,7 +206,7 @@ impl AgentRun {
             used_steps: self.used_steps,
             pending_active: self.pending_active,
             questions: self.questions.clone(),
-            turns: Vec::new(),
+            turns: pending_turn.into_iter().collect(),
             seen_calls: std::collections::HashSet::new(),
         }
     }
@@ -694,5 +707,53 @@ mod tests {
         assert_eq!(run.turns.len(), 8);
         assert_eq!(run.used_steps, 7);
         assert_eq!(run.status, AgentRunStatus::Completed);
+    }
+
+    #[test]
+    fn clone_for_ledger_keeps_the_pending_call_visible() {
+        let mut run = AgentRun::new(
+            "diagnose".into(),
+            CapabilityScope::explicit(["s".into()], Some("s".into())),
+            4,
+        );
+        run.begin_call(call(
+            "terminal_execute",
+            json!({"sessionId":"s","command":"service status"}),
+            "exec-1",
+        ))
+        .unwrap();
+        let pending = run.pending_call().cloned().expect("active pending call");
+        let ledger = run.clone_for_ledger();
+        assert_eq!(
+            ledger.pending_call().map(|call| call.id.as_str()),
+            Some("exec-1")
+        );
+        let projected = ledger.pending_call().cloned().expect("pending call kept");
+        assert_eq!(projected.id, pending.id);
+        assert_eq!(projected.tool, pending.tool);
+        assert_eq!(projected.model_risk, pending.model_risk);
+        // Completed turns stay behind the ledger clone: history is re-read from the store.
+        assert_eq!(ledger.turns.len(), 1);
+    }
+
+    #[test]
+    fn clone_for_ledger_drops_history_once_no_call_is_pending() {
+        let mut run = AgentRun::new(
+            "diagnose".into(),
+            CapabilityScope::explicit(["s".into()], Some("s".into())),
+            4,
+        );
+        run.begin_call(call("get_environment", json!({}), "read"))
+            .unwrap();
+        assert!(run.complete_call(AgentToolResult {
+            call_id: "read".into(),
+            value: json!({"sessions":[]}),
+            is_error: false
+        }));
+        let ledger = run.clone_for_ledger();
+        assert!(ledger.pending_call().is_none());
+        assert_eq!(ledger.turns.len(), 0);
+        assert_eq!(ledger.used_steps, run.used_steps);
+        assert_eq!(ledger.status, run.status);
     }
 }

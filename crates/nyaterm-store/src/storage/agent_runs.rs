@@ -113,20 +113,44 @@ impl ConnectionStore {
             for entry in txn.open_table(AGENT_RUNS_TABLE)?.iter()? {
                 let (key, value) = entry?;
                 if let Ok(existing) = decode_record(value.value()) {
-                    names.push((key.value().to_owned(), existing.updated_at));
+                    names.push((key.value().to_owned(), existing.updated_at, existing.status));
                 }
             }
             names
         };
         if existing_runs.len() > MAX_RUNS {
-            let mut all = existing_runs;
+            let all = existing_runs;
             let excess_count = all.len().saturating_sub(MAX_RUNS);
-            all.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
-            let excess = all
-                .into_iter()
-                .take(excess_count)
-                .map(|(key, _)| key)
-                .collect::<Vec<_>>();
+            // Evict oldest-first among terminal runs so a long-lived run that
+            // is still waiting on approval or the user is never pushed out.
+            let terminal_oldest = {
+                let mut terminal: Vec<_> = all
+                    .iter()
+                    .filter(|(_, _, status)| status.is_terminal())
+                    .collect();
+                terminal.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+                terminal
+                    .into_iter()
+                    .take(excess_count)
+                    .map(|(key, _, _)| key.clone())
+                    .collect::<Vec<_>>()
+            };
+            let excess = if terminal_oldest.len() == excess_count {
+                terminal_oldest
+            } else {
+                let evicted: HashSet<&str> = terminal_oldest.iter().map(String::as_str).collect();
+                let mut remaining: Vec<_> = all
+                    .iter()
+                    .filter(|(key, _, _)| !evicted.contains(key.as_str()))
+                    .collect();
+                remaining.sort_by(|left, right| left.1.cmp(&right.1).then(left.0.cmp(&right.0)));
+                let fallback = remaining
+                    .into_iter()
+                    .take(excess_count - terminal_oldest.len())
+                    .map(|(key, _, _)| key.clone())
+                    .collect::<Vec<_>>();
+                terminal_oldest.into_iter().chain(fallback).collect()
+            };
             let mut table = txn.open_table(AGENT_RUNS_TABLE)?;
             let mut events = txn.open_table(AGENT_RUN_EVENTS_TABLE)?;
             for key in excess {
@@ -543,5 +567,35 @@ mod tests {
             store.put_agent_run_events(&[event("run-1", 999)]),
             Err(StorageError::DeletedAgentRun(_))
         ));
+    }
+
+    #[test]
+    fn capacity_eviction_spares_unfinished_runs() {
+        let dir = TestTempDir::new("nyaterm-agent-runs-eviction");
+        let store = ConnectionStore::open(dir.path()).unwrap();
+        // An oldest, still-active run plus MAX_RUNS terminal ones.
+        let mut active = record("run-active", "ai", 1, AgentRunHistoryStatus::WaitingForUser);
+        active.updated_at = 0;
+        store.put_agent_run(&active).unwrap();
+        for index in 0..MAX_RUNS {
+            let mut item = record(
+                &format!("run-old-{index}"),
+                "ai",
+                1,
+                AgentRunHistoryStatus::Completed,
+            );
+            item.updated_at = 1 + index as u64;
+            store.put_agent_run(&item).unwrap();
+        }
+        // One more terminal run forces eviction of the oldest terminal run,
+        // never the older but unfinished run.
+        let mut newest = record("run-newest", "ai", 1, AgentRunHistoryStatus::Failed);
+        newest.updated_at = 10_000;
+        store.put_agent_run(&newest).unwrap();
+        let page = store.list_agent_runs(MAX_RUNS + 10, 0).unwrap();
+        assert_eq!(page.total, MAX_RUNS);
+        assert!(store.get_agent_run("run-active").unwrap().is_some());
+        assert!(store.get_agent_run("run-old-0").unwrap().is_none());
+        assert!(store.get_agent_run("run-newest").unwrap().is_some());
     }
 }
