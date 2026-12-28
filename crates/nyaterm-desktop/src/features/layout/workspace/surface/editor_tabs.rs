@@ -175,7 +175,7 @@ impl NyaTermApp {
                         div()
                             .min_w(px(12.))
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                             .font_weight(FontWeight(700.))
                             .text_color(rgb(palette.text_dimmed))
                             .child(number.to_string()),
@@ -187,7 +187,7 @@ impl NyaTermApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.))
+                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                             .font_weight(if selected {
                                 FontWeight(700.)
                             } else {
@@ -654,7 +654,7 @@ impl NyaTermApp {
                         div()
                             .min_w(px(12.))
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                             .font_weight(FontWeight(700.))
                             .text_color(rgb(palette.text_dimmed))
                             .child(number.to_string()),
@@ -663,7 +663,7 @@ impl NyaTermApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.))
+                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(t!("fileManager.tabTitle").to_string()),
