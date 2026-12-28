@@ -28,6 +28,7 @@ pub(in crate::features) mod system_theme;
 mod tab_drag;
 pub(in crate::features) mod tab_mouse;
 pub(in crate::features) mod tab_reorder;
+pub(in crate::features) mod tab_style;
 mod tab_windows_runtime;
 mod terminal_recovery;
 pub(crate) mod tray;
@@ -49,6 +50,7 @@ pub(in crate::features) use tab_mouse::{
     SessionTabDragPreview, SessionTabTooltip, TAB_MOUSE_ACTIONS, TabMouseActionTarget,
     WorkspaceTabDragPayload,
 };
+pub(in crate::features) use tab_style::workspace_tab_background;
 
 mod workspace_groups;
 

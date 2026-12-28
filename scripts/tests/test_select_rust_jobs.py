@@ -257,6 +257,44 @@ class GitSelectionTests(unittest.TestCase):
         self.assertEqual(selection.test_tier, "full")
         self.assertIn("run_rust", selection.enabled)
 
+    def test_manual_tier_override_narrows_dispatch_matrix(self):
+        base = self.commit({})
+        head = self.commit({"README.md": b"docs"}, base)
+        event_path = self.root / "event.json"
+        event_path.write_text(json.dumps({"before": base, "after": head}), encoding="utf-8")
+        output = self.root / "outputs"
+        summary = self.root / "summary"
+        for requested, expected in (("windows", "windows"), ("", "full")):
+            output.write_text("", encoding="utf-8")
+            summary.write_text("", encoding="utf-8")
+            environment = {
+                "GITHUB_EVENT_PATH": str(event_path), "GITHUB_EVENT_NAME": "workflow_dispatch",
+                "GITHUB_SHA": head, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+                "INPUT_TIER": requested,
+            }
+            with self.subTest(tier=requested or "<default>"):
+                self.assertEqual(selector.main(environment, self.root), 0)
+                lines = dict(line.split("=") for line in output.read_text(encoding="utf-8").splitlines())
+                self.assertEqual(lines["test_tier"], expected)
+                self.assertEqual(lines["run_rust"], "true")
+
+    def test_unknown_tier_override_is_ignored_not_fatal(self):
+        base = self.commit({})
+        head = self.commit({"README.md": b"docs"}, base)
+        event_path = self.root / "event.json"
+        event_path.write_text(json.dumps({"before": base, "after": head}), encoding="utf-8")
+        output = self.root / "outputs"
+        summary = self.root / "summary"
+        environment = {
+            "GITHUB_EVENT_PATH": str(event_path), "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": head, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
+            "INPUT_TIER": "galaxy",
+        }
+        self.assertEqual(selector.main(environment, self.root), 0)
+        lines = dict(line.split("=") for line in output.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(lines["test_tier"], "full")
+        self.assertIn("Ignored unknown tier override", summary.read_text(encoding="utf-8"))
+
     def test_push_and_merge_queue_compare_actual_tested_revisions(self):
         base = self.commit({"README.md": b"base"})
         head = self.commit({"README.md": b"base", "crates/nyaterm-ai-client/src/lib.rs": b"change"}, base)

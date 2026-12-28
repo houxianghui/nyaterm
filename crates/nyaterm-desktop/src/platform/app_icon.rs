@@ -2,9 +2,29 @@
 //! touches GPUI windows or operating system UI objects.
 use gpui::{App, WindowOptions};
 use nyaterm_core::themes::appearance::AppIconColors;
-use nyaterm_preview::icons::render_app_icon;
 
-const MARK: &str = include_str!("../../../nyaterm-app/assets/icons/logo.svg");
+const ORIGINAL_ICON: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../nyaterm-app/assets/color/app/app-icon.png"
+));
+
+/// The color customization is retired, but native installation still runs so
+/// shortcuts changed by earlier versions are restored to the original artwork.
+pub(super) fn original_image(size: u32) -> Option<image::RgbaImage> {
+    if !(1..=1024).contains(&size) {
+        return None;
+    }
+    let image = image::load_from_memory(ORIGINAL_ICON).ok()?.to_rgba8();
+    if image.width() == size && image.height() == size {
+        return Some(image);
+    }
+    Some(image::imageops::resize(
+        &image,
+        size,
+        size,
+        image::imageops::FilterType::Lanczos3,
+    ))
+}
 
 pub(crate) struct Artwork {
     #[cfg(not(target_os = "macos"))]
@@ -29,8 +49,8 @@ struct WindowIcon(std::sync::Arc<gpui::BgraImage>);
 impl gpui::Global for WindowIcon {}
 
 #[cfg(any(windows, target_os = "macos"))]
-fn png(colors: AppIconColors, size: u32) -> Option<Vec<u8>> {
-    let image = render_app_icon(MARK, colors, size, cfg!(target_os = "macos"))?;
+fn png(size: u32) -> Option<Vec<u8>> {
+    let image = original_image(size)?;
     let mut out = std::io::Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
@@ -38,12 +58,12 @@ fn png(colors: AppIconColors, size: u32) -> Option<Vec<u8>> {
 
 impl Artwork {
     pub(crate) fn render(
-        colors: AppIconColors,
+        _colors: AppIconColors,
         #[cfg(windows)] directory: &std::path::Path,
     ) -> Option<Self> {
         #[cfg(target_os = "linux")]
         let (window, property) = {
-            let mut pixels = render_app_icon(MARK, colors, 128, false)?.into_raw();
+            let mut pixels = original_image(128)?.into_raw();
             for px in pixels.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
@@ -54,7 +74,7 @@ impl Artwork {
         };
         Some(Self {
             #[cfg(not(target_os = "macos"))]
-            tray: render_app_icon(MARK, colors, 32, false)?.into_raw(),
+            tray: original_image(32)?.into_raw(),
             #[cfg(target_os = "linux")]
             window,
             #[cfg(target_os = "linux")]
@@ -62,12 +82,12 @@ impl Artwork {
             #[cfg(target_os = "linux")]
             atom: super::linux::window_icon_atom(),
             #[cfg(target_os = "macos")]
-            dock: png(colors, 512)?,
+            dock: png(512)?,
             #[cfg(windows)]
-            windows: [png(colors, 32)?, png(colors, 64)?],
+            windows: [png(32)?, png(64)?],
             #[cfg(windows)]
-            resource: resource::write(directory, colors)
-                .map_err(|_| tracing::warn!("could not cache taskbar icon"))
+            resource: resource::write(directory)
+                .map_err(|_| tracing::warn!("could not restore taskbar icon"))
                 .ok(),
         })
     }

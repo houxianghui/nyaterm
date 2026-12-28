@@ -307,11 +307,7 @@ impl NyaTermApp {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .child(nyaterm_app_icon(
-                                                        palette,
-                                                        &self.settings.summary().app_icon_color,
-                                                        72.,
-                                                    )),
+                                                    .child(nyaterm_app_icon(palette, 72.)),
                                             )
                                             .child(
                                                 div()

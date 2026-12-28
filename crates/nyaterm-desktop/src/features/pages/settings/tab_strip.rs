@@ -1,6 +1,5 @@
 use gpui::{
-    Context, FontWeight, IntoElement, MouseButton, SharedString, div, prelude::*, px, rgb, rgba,
-    svg,
+    Context, FontWeight, IntoElement, MouseButton, SharedString, div, prelude::*, px, rgb, svg,
 };
 use nyaterm_ui::tab_close::NyaTabCloseButton;
 use nyaterm_ui::{NyaContextMenu, NyaMenuItem, NyaTooltip};
@@ -8,7 +7,9 @@ use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::shell::session_tabs::SessionStripTabId;
-use crate::features::shell::{SessionTabDragPreview, WorkspaceTabDragPayload};
+use crate::features::shell::{
+    SessionTabDragPreview, WorkspaceTabDragPayload, workspace_tab_background,
+};
 use crate::models::WorkspaceTabId;
 
 impl NyaTermApp {
@@ -23,7 +24,8 @@ impl NyaTermApp {
         let key = WorkspaceTabId::settings_key();
         let selected = active == Some(key.as_str());
         let tab_group = SharedString::from("settings-tab-group");
-        let hover_bg = self.shell_surface_color(palette.hover);
+        let tab_bg =
+            workspace_tab_background(selected, None, self.shell_surface_color(palette.bg).into());
         let click_key = key.clone();
         let drop_key = key.clone();
         let title = t!("settings.title").to_string();
@@ -77,13 +79,8 @@ impl NyaTermApp {
             .items_center()
             .gap_2()
             .relative()
-            .bg(if selected {
-                self.shell_surface_color(palette.bg)
-            } else {
-                rgba(0x00000000)
-            })
+            .bg(tab_bg)
             .cursor_default()
-            .hover(move |this| this.bg(hover_bg))
             .tooltip(move |window, cx| NyaTooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |app, _, _, cx| app.activate_workspace_tab(&click_key, cx)))
             .on_mouse_down(

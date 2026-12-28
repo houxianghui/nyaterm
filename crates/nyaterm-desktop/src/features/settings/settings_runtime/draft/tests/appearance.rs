@@ -2,19 +2,26 @@ use super::{
     app, finish_settings_apply, finish_theme_jobs, stage_invalid_cloud_draft,
     stored_settings_and_cloud,
 };
+use crate::features::NyaTermApp;
 use crate::models::HeaderStatusMode;
-use gpui::AppContext as _;
-use gpui::TestAppContext;
+use gpui::{AppContext as _, Context, TestAppContext};
+use nyaterm_core::themes::appearance::AppIconColor;
+
+fn stage_app_icon_color(app: &mut NyaTermApp, color: AppIconColor, cx: &mut Context<NyaTermApp>) {
+    let mut summary = app.settings.summary().clone();
+    summary.app_icon_color = color;
+    app.settings.replace_summary(summary);
+    app.save_appearance_settings(cx);
+}
 
 #[test]
-fn app_icon_color_previews_locally_and_commits_only_on_apply() {
-    use nyaterm_core::themes::appearance::AppIconColor;
+fn app_icon_color_survives_draft_cancel_and_apply() {
     let mut cx = TestAppContext::single();
     let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
     let app = app(&mut cx);
     app.update(&mut cx, |app, cx| {
         app.begin_settings_draft(cx);
-        app.update_app_icon_color(AppIconColor::Blue, cx);
+        stage_app_icon_color(app, AppIconColor::Blue, cx);
         assert_eq!(app.settings.summary().app_icon_color, AppIconColor::Blue);
         assert!(app.settings_draft_dirty());
     });
@@ -26,8 +33,8 @@ fn app_icon_color_previews_locally_and_commits_only_on_apply() {
         app.cancel_settings(cx);
         assert_eq!(app.settings.summary().app_icon_color, AppIconColor::Theme);
         app.begin_settings_draft(cx);
-        app.update_app_icon_color(AppIconColor::Pink, cx);
-        app.update_app_icon_color(AppIconColor::Graphite, cx);
+        stage_app_icon_color(app, AppIconColor::Pink, cx);
+        stage_app_icon_color(app, AppIconColor::Graphite, cx);
         app.apply_settings_draft(false, cx);
     });
     finish_settings_apply(&app, &mut cx);

@@ -54,19 +54,6 @@ impl NyaTermApp {
         }
     }
 
-    pub(in crate::features) fn update_app_icon_color(
-        &mut self,
-        color: nyaterm_core::themes::appearance::AppIconColor,
-        cx: &mut Context<Self>,
-    ) {
-        if self.settings.summary().app_icon_color != color {
-            self.settings.set_app_icon_color(color);
-            self.save_appearance_settings(cx);
-            self.request_settings_panel_refresh(cx);
-            cx.notify();
-        }
-    }
-
     pub(in crate::features) fn update_theme_mode(
         &mut self,
         mode: ThemeMode,
