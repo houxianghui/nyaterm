@@ -7,7 +7,7 @@ use super::tab_motion::{TabMotionElement, TabStripViewportElement};
 use crate::features::shell::session_tabs::{SessionStripTab, SessionStripTabId};
 
 use gpui::{
-    ClickEvent, Context, FontWeight, Hsla, IntoElement, MouseButton, ScrollDelta, ScrollEvent,
+    ClickEvent, Context, FontWeight, IntoElement, MouseButton, ScrollDelta, ScrollEvent,
     SharedString, div, point, prelude::*, px, rgb, rgba, svg,
 };
 use nyaterm_ui::tab_close::NyaTabCloseButton;
@@ -18,7 +18,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::features::NyaTermApp;
 use crate::features::shell::{
-    NewSessionMenuAnchor, SessionTabDragPreview, WorkspaceTabDragPayload,
+    NewSessionMenuAnchor, SessionTabDragPreview, WorkspaceTabDragPayload, workspace_tab_background,
 };
 use crate::features::view_widgets::{connection_spinner, themed_icon};
 use crate::models::terminal::attention::TabIndicator;
@@ -97,20 +97,6 @@ fn tab_strip_overflows(
         0.
     };
     max_offset > actions_width + end_drop_target_width + TAB_STRIP_OVERFLOW_TOLERANCE
-}
-
-/// Selected tabs use a quiet fill; unselected tabs leave the strip visible.
-fn session_tab_background(
-    palette: &crate::theme::ThemePalette,
-    active: bool,
-    custom: Option<u32>,
-) -> Hsla {
-    match (custom, active) {
-        (Some(color), true) => rgba((color << 8) | 0x24).into(),
-        (Some(color), false) => rgba((color << 8) | 0x14).into(),
-        (None, true) => rgb(palette.bg).into(),
-        (None, false) => rgba(0x00000000).into(),
-    }
 }
 
 fn session_tab_accent(
@@ -201,7 +187,6 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.theme_palette();
-        let hover_bg = self.shell_surface_color(palette.hover);
         let action_target = self
             .session
             .start_request_target(&request_id)
@@ -246,7 +231,6 @@ impl NyaTermApp {
                 rgba(0x00000000)
             })
             .cursor_default()
-            .hover(move |this| this.bg(hover_bg))
             .child(
                 div()
                     .size(px(14.))
@@ -455,7 +439,6 @@ impl NyaTermApp {
                     app.drop_on_session_start_tab(payload, &group, &drop_request_id, cx);
                 }),
             )
-            .hover(|this| this.bg(rgba((accent << 8) | 0x24)))
             .child(
                 div()
                     .size(px(14.))
@@ -689,12 +672,8 @@ impl NyaTermApp {
             }
         };
         let drag_icon = tab_icon.clone();
-        let bg = session_tab_background(&palette, is_active, custom_color);
-        let hover_bg = if let Some(custom_color) = custom_color {
-            rgba((custom_color << 8) | if is_active { 0x32 } else { 0x22 })
-        } else {
-            rgba((palette.hover << 8) | 0x1a)
-        };
+        let selected_fill = self.shell_surface_color(palette.bg).into();
+        let bg = workspace_tab_background(is_active, custom_color, selected_fill);
         // Match the Zed tab affordance through NyaTerm's theme projection:
         // the whole target uses the theme hover surface and the insertion
         // edge uses the focus/drag border color.
@@ -781,7 +760,6 @@ impl NyaTermApp {
                         this.opacity(if has_local_preview { 0. } else { 0.55 })
                     })
                     .cursor_pointer()
-                    .hover(move |this| this.bg(hover_bg))
                     .cursor_move()
                     .child(
                         div()
@@ -1226,7 +1204,6 @@ impl NyaTermApp {
                     .min_w(px(SESSION_TAB_END_DROP_TARGET_MIN_WIDTH))
                     .flex_1()
                     .children(title_drag_space)
-                    .hover(move |this| this.bg(shell_hover_bg))
                     .drag_over::<WorkspaceTabDragPayload>(move |this, payload, _, _| {
                         if payload.source_workspace_id == drop_workspace_id
                             && payload.source_group_id == hover_end_group
@@ -1538,39 +1515,10 @@ impl NyaTermApp {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Hsla, rgb, rgba};
-
     use super::{
-        session_tab_accent, session_tab_background, session_tab_title_color, tab_drop_insert_after,
-        tab_scroll_x, tab_strip_overflows,
+        session_tab_accent, session_tab_title_color, tab_drop_insert_after, tab_scroll_x,
+        tab_strip_overflows,
     };
-
-    #[test]
-    fn active_tab_is_a_subtle_fill_and_inactive_tabs_are_transparent() {
-        let palette = crate::theme::theme_palette("github-dark");
-        assert_eq!(session_tab_background(&palette, false, None).a, 0.);
-        assert_eq!(
-            session_tab_background(&palette, true, None),
-            Hsla::from(rgb(palette.bg))
-        );
-        assert_ne!(
-            session_tab_background(&palette, true, None),
-            Hsla::from(rgb(palette.surface))
-        );
-    }
-
-    #[test]
-    fn custom_color_tabs_keep_their_exact_tint_alpha() {
-        let palette = crate::theme::theme_palette("github-dark");
-        assert_eq!(
-            session_tab_background(&palette, true, Some(0x336699)),
-            Hsla::from(rgba((0x336699 << 8) | 0x24))
-        );
-        assert_eq!(
-            session_tab_background(&palette, false, Some(0x336699)),
-            Hsla::from(rgba((0x336699 << 8) | 0x14))
-        );
-    }
 
     #[test]
     fn tab_accent_prioritises_disconnect_over_unread_and_active() {

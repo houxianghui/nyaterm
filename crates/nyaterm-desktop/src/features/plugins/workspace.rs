@@ -166,7 +166,6 @@ impl NyaTermApp {
             } else {
                 palette.bg
             }))
-            .hover(move |style| style.bg(rgb(palette.hover)))
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.activate_workspace_tab(&click_key, cx);
                 app.focus_active_workspace_surface(window, cx);
