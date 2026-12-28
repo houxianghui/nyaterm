@@ -82,6 +82,19 @@ def full_selection(reason: str, *, test_tier: str = "full") -> Selection:
     return selection
 
 
+def apply_requested_tier(selection: Selection, environment: Mapping[str, str]) -> Selection:
+    """Honor a manual workflow_dispatch tier so an operator can run a narrower
+    matrix (e.g. `windows`) when hosted runners for other platforms are scarce."""
+    requested = environment.get("INPUT_TIER", "").strip()
+    allowed = {"fast", "full", "windows"}
+    if requested and requested in allowed:
+        selection.test_tier = requested
+        selection.reasons.append(f"Requested tier override: {requested}")
+    elif requested:
+        selection.reasons.append(f"Ignored unknown tier override: {requested}")
+    return selection
+
+
 def select_paths(paths: Iterable[str]) -> Selection:
     selection = Selection()
     for path in sorted(set(paths)):
@@ -185,6 +198,7 @@ def main(environment: Mapping[str, str] | None = None, root: Path = ROOT) -> int
     environment = os.environ if environment is None else environment
     event = json.loads(Path(environment["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     selection = select_event(environment["GITHUB_EVENT_NAME"], event, environment["GITHUB_SHA"], root)
+    selection = apply_requested_tier(selection, environment)
     with Path(environment["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.writelines(f"{name}={value}\n" for name, value in selection.workflow_outputs().items())
     with Path(environment["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
