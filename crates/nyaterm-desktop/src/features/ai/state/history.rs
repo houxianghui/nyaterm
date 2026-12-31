@@ -27,6 +27,13 @@ impl AiFeatureState {
         self.history.open || self.run_center.open
     }
 
+    /// Whether the chat-history popover itself is mounted. Unlike
+    /// `history_is_open`, this excludes the run center overlay so the two
+    /// surfaces are not rendered on top of each other.
+    pub(in crate::features) fn history_popover_is_open(&self) -> bool {
+        self.history.open
+    }
+
     pub(in crate::features) fn remember_history_focus(&mut self, focus: Option<FocusHandle>) {
         self.history.restore_focus = focus;
     }
