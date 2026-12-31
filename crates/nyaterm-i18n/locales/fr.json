@@ -944,6 +944,7 @@
       "disconnected": "Déconnecté",
       "addTarget": "Ajouter un terminal cible"
     },
+    "runCenter": "Exécutions agent",
     "runStatus": {
       "waiting": "En attente du modèle",
       "responding": "Réponse en cours",

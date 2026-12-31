@@ -1259,6 +1259,14 @@ impl NyaTermApp {
             NavItem::AiAssistant => {
                 let palette = self.theme_palette();
                 let ai_running = self.ai.chat_or_agent_is_running();
+                let run_center_open = self.ai.run_center.open;
+                let run_attention = self.ai.run_center.attention.len()
+                    + self
+                        .workspace_pending_ai_scopes()
+                        .iter()
+                        .map(|scope| scope.approvals + scope.questions)
+                        .sum::<usize>()
+                    + self.mcp_pending_approval_requests().len();
                 Some(
                     div()
                         .flex()
@@ -1269,6 +1277,35 @@ impl NyaTermApp {
                         // their mouse-down away from the root outside-click
                         // handler so a second click can toggle the menu closed.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            header_svg_icon_button(
+                                self.effective_ui_metrics(),
+                                palette,
+                                "ai-header-run-center",
+                                "icons/ai/runs.svg",
+                                t!("ai.runCenter"),
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.toggle_run_center(cx);
+                                }),
+                            )
+                            .w(px(22.))
+                            .relative()
+                            .when(run_center_open, |this| {
+                                this.bg(rgb(palette.surface_elevated))
+                            })
+                            .when(run_attention > 0, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(1.))
+                                        .right(px(1.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(rgb(palette.warning)),
+                                )
+                            }),
+                        )
                         .child(
                             header_svg_icon_button(
                                 self.effective_ui_metrics(),

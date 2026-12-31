@@ -944,6 +944,7 @@
       "disconnected": "切断",
       "addTarget": "対象ターミナルを追加"
     },
+    "runCenter": "エージェント実行",
     "runStatus": {
       "waiting": "モデルの応答を待機中",
       "responding": "応答中",

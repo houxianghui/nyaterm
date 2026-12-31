@@ -944,6 +944,7 @@
       "disconnected": "연결 끊김",
       "addTarget": "대상 터미널 추가"
     },
+    "runCenter": "에이전트 실행",
     "runStatus": {
       "waiting": "모델 응답 대기 중",
       "responding": "응답 중",

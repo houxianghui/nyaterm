@@ -250,6 +250,42 @@ fn history_header_preserves_conversation_and_gives_the_list_a_visible_viewport()
 }
 
 #[test]
+fn run_center_header_button_toggles_the_ledger_overlay() {
+    let root = TestConfigDir::new("nyaterm-ai-run-center-header");
+    let mut cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let app = app(&mut cx, root.path());
+    cx.update_entity(&app, |app, cx| {
+        app.sync_component_theme(cx);
+        app.ensure_panel_open(crate::models::NavItem::AiAssistant, cx);
+    });
+    let host_app = app.clone();
+    let (_, vcx) = cx.add_window_view(move |_, _| HistoryHost { app: host_app });
+    let vcx: &mut VisualTestContext = vcx;
+    compact_draw(&app, vcx);
+
+    let button = vcx
+        .debug_bounds("ai-header-run-center")
+        .expect("run center header button");
+    vcx.simulate_click(button.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+    compact_draw(&app, vcx);
+    vcx.update(|_, cx| {
+        assert!(app.read(cx).ai.run_center.open);
+        assert!(!app.read(cx).ai.history_is_open());
+    });
+    assert!(vcx.debug_bounds("ai-run-center").is_some());
+
+    let button = vcx.debug_bounds("ai-header-run-center").unwrap();
+    vcx.simulate_click(button.center(), gpui::Modifiers::default());
+    compact_draw(&app, vcx);
+    vcx.update(|_, cx| {
+        assert!(!app.read(cx).ai.run_center.open);
+    });
+    assert!(vcx.debug_bounds("ai-run-center").is_none());
+}
+
+#[test]
 fn snapshot_refresh_does_not_switch_or_create_a_conversation() {
     let root = TestConfigDir::new("nyaterm-ai-snapshot-scope");
     let mut cx = TestAppContext::single();

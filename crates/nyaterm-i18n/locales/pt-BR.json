@@ -930,6 +930,7 @@
       "disconnected": "Desconectado",
       "addTarget": "Adicione um terminal de destino"
     },
+    "runCenter": "Execuções de agentes",
     "runStatus": {
       "waiting": "Aguardando modelo",
       "responding": "Respondendo",

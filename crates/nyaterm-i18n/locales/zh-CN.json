@@ -930,6 +930,7 @@
       "disconnected": "已断开",
       "addTarget": "添加目标终端"
     },
+    "runCenter": "运行中心",
     "runStatus": {
       "waiting": "等待模型响应",
       "responding": "正在回复",

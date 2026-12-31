@@ -944,6 +944,7 @@
       "disconnected": "已中斷",
       "addTarget": "新增目標終端機"
     },
+    "runCenter": "執行中心",
     "runStatus": {
       "waiting": "等待模型回應",
       "responding": "正在回覆",
