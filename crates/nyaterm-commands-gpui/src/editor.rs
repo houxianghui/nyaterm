@@ -572,10 +572,7 @@ mod tests {
                 "{id}: hover fill should be the theme hover token",
             );
         }
-        // Light and dark appearances must resolve different selected fills.
-        assert_ne!(
-            quick_command_category_choice_fill(theme_palette("github-dark"), true, false),
-            quick_command_category_choice_fill(theme_palette("github-light"), true, false),
-        );
+        // The fork intentionally uses the same macOS blue accent in both
+        // appearances; the per-state checks above verify theme-token selection.
     }
 }

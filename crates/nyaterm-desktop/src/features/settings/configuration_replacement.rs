@@ -332,10 +332,20 @@ mod tests {
         while operations.replacement_gate().block_reason().is_some()
             && std::time::Instant::now() < deadline
         {
-            cx.run_until_parked();
+            // Bounded work lets the 10-second deadline fire instead of being
+            // trapped inside an unbounded scheduler drain.
+            for _ in 0..1024 {
+                if !cx.tick() {
+                    break;
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(operations.replacement_gate().block_reason().is_none());
+        assert!(
+            operations.replacement_gate().block_reason().is_none(),
+            "refresh block reason: {:?}",
+            operations.replacement_gate().block_reason()
+        );
         first.update(&mut cx, |app, cx| {
             assert!(!app.remote_start_blocked_by_configuration_replacement(cx))
         });

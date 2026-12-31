@@ -300,9 +300,16 @@ fn controller_backup_refresh_restores_matching_windows_without_copying_over_unre
     while operations.replacement_gate().block_reason().is_some() {
         assert!(
             std::time::Instant::now() < deadline,
-            "all windows refreshed"
+            "all windows refreshed; block reason: {:?}",
+            operations.replacement_gate().block_reason()
         );
-        cx.run_until_parked();
+        // Keep the wall-clock deadline effective even if the new scheduler
+        // always has another ready task in these multi-window fixtures.
+        for _ in 0..1024 {
+            if !cx.tick() {
+                break;
+            }
+        }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     for (app, expected) in [(&origin, 370.), (&matching, 370.), (&unrelated, 600.)] {

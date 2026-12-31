@@ -1608,6 +1608,9 @@ mod tests {
         let paints_before_cache = paints.get();
 
         wait_for_wallpaper_asset(vcx, &app, &path);
+        // Drain cache delivery and tick the scheduled frame; `paints` still
+        // verifies that the notification requested a repaint.
+        vcx.run_until_parked_with_frame();
 
         vcx.update(|_, cx| {
             assert!(app.read(cx).shell.wallpaper_asset().is_some());
