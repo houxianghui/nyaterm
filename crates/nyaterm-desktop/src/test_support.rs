@@ -27,11 +27,7 @@ impl TestAppCleanup {
 impl Drop for TestAppCleanup {
     fn drop(&mut self) {
         self.cx.quit();
-        // Preserve the original assertion instead of hanging in a second
-        // unbounded drain while a failing multi-window fixture is unwinding.
-        if !std::thread::panicking() {
-            self.cx.run_until_parked();
-        }
+        self.cx.run_until_parked();
     }
 }
 
