@@ -10,7 +10,6 @@ pub(in crate::features) use connection_runtime::{
     ConnectionEditorToggle, connection_kind_supports_test,
 };
 pub(in crate::features) use interaction::{ConnectionDragKind, ConnectionDropTarget};
-pub(in crate::features) use state::import::{MobaImportSlot, WindtermAccountDraft};
 pub(in crate::features) use state::{
     ConnectionFeatureFocus, ConnectionFeatureState, ConnectionListModelSnapshot,
 };

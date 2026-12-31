@@ -10,12 +10,12 @@ use crate::models::{FtpSessionConfig, SessionLaunchConfig};
 use gpui::{Context, Window};
 use nyaterm_core::terminal::connection_input::{UnclosedShellQuote, parse_shell_args};
 use nyaterm_core::{AiExecutionProfile, ConnectionType, SavedConnection};
+use nyaterm_i18n::t;
 use nyaterm_remote_desktop::parse_rdp_backend;
 use nyaterm_store::{StoreDomain, store_request};
 use nyaterm_transport::{
     LocalSessionConfig, SerialSessionConfig, TelnetAutoLoginConfig, TelnetSessionConfig,
 };
-use rust_i18n::t;
 use std::sync::Arc;
 
 impl NyaTermApp {
@@ -517,7 +517,7 @@ impl NyaTermApp {
                             let retry_app = cx.entity().downgrade();
                             let request_id = options.request_id.clone();
                             let action = nyaterm_ui::notification::NyaNotificationAction::new(
-                                rust_i18n::t!("common.retry").to_string(),
+                                nyaterm_i18n::t!("common.retry").to_string(),
                                 move |_, window, cx| {
                                     let Some(retry_app) = retry_app.upgrade() else {
                                         return;
@@ -665,7 +665,7 @@ impl NyaTermApp {
                 let shell_args = match parse_shell_args(&shell_args) {
                     Ok(args) => args,
                     Err(_) => {
-                        let message = rust_i18n::t!("dialog.shellArgsUnclosedQuote").to_string();
+                        let message = nyaterm_i18n::t!("dialog.shellArgsUnclosedQuote").to_string();
                         self.fail_start_preparation(&options, message.clone(), cx);
                         self.complete_mcp_session_open_failure(
                             options.mcp_open_operation_id.as_deref().unwrap_or(""),
@@ -806,6 +806,7 @@ impl NyaTermApp {
                 ai_execution_profile,
                 backspace_mode,
                 encoding,
+                disable_raw_colors,
             } => {
                 // The tab is named after the device this session opens, not the
                 // one saved with the connection: the connect prompt may have
@@ -856,6 +857,7 @@ impl NyaTermApp {
                     stop_bits,
                     backspace_mode,
                     encoding,
+                    disable_raw_colors,
                 };
                 self.begin_background_session_start(
                     session_title,

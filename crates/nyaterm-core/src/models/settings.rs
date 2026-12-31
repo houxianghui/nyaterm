@@ -61,6 +61,31 @@ impl TransferBrowserViewMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FileExplorerTypingMode {
+    #[default]
+    Search,
+    Select,
+}
+
+impl FileExplorerTypingMode {
+    pub fn from_compat_value(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("select") {
+            Self::Select
+        } else {
+            Self::Search
+        }
+    }
+
+    pub const fn compat_value(self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Select => "select",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileManagerUiSettings {
     #[serde(default)]
@@ -394,6 +419,7 @@ pub enum RecordingMode {
     #[default]
     Transcript,
     Raw,
+    Asciicast,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -598,6 +624,8 @@ pub struct AppSettingsSummary {
     #[serde(default)]
     pub ui_file_explorer_view_mode: TransferBrowserViewMode,
     #[serde(default)]
+    pub ui_file_explorer_typing_mode: FileExplorerTypingMode,
+    #[serde(default)]
     pub ui_file_explorer_auto_sync_cwd_connection_ids: Vec<String>,
     /// Highlight recognised command output (ip addr / ls -l / ps aux / git status /
     /// docker ps / systemctl) by parsing fields instead of running generic rules.
@@ -683,6 +711,10 @@ pub struct AppSettingsSummary {
     /// Host policy: keep future full-screen output on the primary screen.
     #[serde(default)]
     pub interaction_disable_alternate_screen: bool,
+    /// Lines kept visible between two consecutive pages when the system wheel
+    /// setting scrolls one screen at a time. Zero scrolls exactly one viewport.
+    #[serde(default = "default_page_scroll_overlap_lines")]
+    pub interaction_page_scroll_overlap_lines: u32,
     #[serde(default = "default_true")]
     pub interaction_terminal_zoom_enabled: bool,
     pub interaction_command_suggestions_enabled: bool,
@@ -760,12 +792,23 @@ pub struct AppSettingsSummary {
     /// native per-user login registration mechanism.
     #[serde(default)]
     pub launch_at_login: bool,
+    /// Device-local global shortcut used to toggle the Quake Mode windows.
+    /// An empty value disables the shortcut.
+    #[serde(default)]
+    pub quake_mode_hotkey: String,
     pub confirm_on_close: bool,
     /// When true, saving a newly created connection starts it immediately.
     /// Editing an existing connection is unaffected. Defaults off so existing
     /// data keeps saving without opening.
     #[serde(default)]
     pub open_new_connection_after_save: bool,
+    /// How many embedded browser pages may stay live at the same time.
+    ///
+    /// A live page is a separate renderer process, so this is a memory budget:
+    /// beyond it the least recently used page is stopped and reloads when it is
+    /// shown again. Normalized by [`normalize_browser_max_live_tabs`].
+    #[serde(default = "default_browser_max_live_tabs")]
+    pub browser_max_live_tabs: u8,
     #[serde(default)]
     pub connection_type_layout: connection_type_layout::ConnectionTypeLayout,
     #[serde(default)]
@@ -899,6 +942,44 @@ pub struct KeywordHighlightImportRejection {
 // Grid line indices are signed 32-bit values. Leave room for the visible rows.
 pub const MAX_TERMINAL_SCROLLBACK_LINES: u32 = i32::MAX as u32 - u16::MAX as u32;
 
+/// Smallest allowed embedded-browser live-page budget.
+pub const MIN_BROWSER_MAX_LIVE_TABS: u8 = 1;
+/// Largest allowed embedded-browser live-page budget.
+///
+/// Each live page is its own renderer process (120–200 MB), so the ceiling is a
+/// memory guard rather than a product limit.
+pub const MAX_BROWSER_MAX_LIVE_TABS: u8 = 16;
+/// Default embedded-browser live-page budget.
+pub const DEFAULT_BROWSER_MAX_LIVE_TABS: u8 = 8;
+
+fn default_browser_max_live_tabs() -> u8 {
+    DEFAULT_BROWSER_MAX_LIVE_TABS
+}
+
+/// Keeps the browser page budget inside the range the supervisor accepts.
+pub fn normalize_browser_max_live_tabs(tabs: u8) -> u8 {
+    tabs.clamp(MIN_BROWSER_MAX_LIVE_TABS, MAX_BROWSER_MAX_LIVE_TABS)
+}
+
+/// Smallest allowed overlap between two pages of a one-screen wheel scroll.
+pub const MIN_PAGE_SCROLL_OVERLAP_LINES: u32 = 0;
+/// Largest allowed overlap between two pages of a one-screen wheel scroll.
+///
+/// The overlap is capped at half the viewport at scroll time, so a bigger value
+/// buys nothing while still being reachable from a hand-edited configuration.
+pub const MAX_PAGE_SCROLL_OVERLAP_LINES: u32 = 8;
+/// Default overlap between two pages, matching the GPUI default.
+pub const DEFAULT_PAGE_SCROLL_OVERLAP_LINES: u32 = 3;
+
+fn default_page_scroll_overlap_lines() -> u32 {
+    DEFAULT_PAGE_SCROLL_OVERLAP_LINES
+}
+
+/// Keeps the page-scroll overlap inside the supported range.
+pub fn normalize_page_scroll_overlap_lines(lines: u32) -> u32 {
+    lines.clamp(MIN_PAGE_SCROLL_OVERLAP_LINES, MAX_PAGE_SCROLL_OVERLAP_LINES)
+}
+
 pub fn normalize_terminal_scrollback_lines(lines: u32) -> u32 {
     match lines {
         0 => 0,
@@ -998,6 +1079,7 @@ impl Default for AppSettingsSummary {
             ui_header_status_visible: true,
             ui_file_explorer_show_hidden_files: true,
             ui_file_explorer_view_mode: TransferBrowserViewMode::List,
+            ui_file_explorer_typing_mode: FileExplorerTypingMode::Search,
             ui_file_explorer_auto_sync_cwd_connection_ids: Vec::new(),
             ui_highlight_line_roles: true,
             ui_file_explorer_favorite_dirs_by_connection_id: HashMap::new(),
@@ -1033,6 +1115,7 @@ impl Default for AppSettingsSummary {
             interaction_mouse_events_require_alt: false,
             interaction_terminal_legacy_motion_reporting: false,
             interaction_alternate_scroll: true,
+            interaction_page_scroll_overlap_lines: DEFAULT_PAGE_SCROLL_OVERLAP_LINES,
             interaction_disable_alternate_screen: false,
             interaction_terminal_zoom_enabled: true,
             interaction_command_suggestions_enabled: true,
@@ -1083,8 +1166,10 @@ impl Default for AppSettingsSummary {
             startup_restore_window_layout: true,
             minimize_to_tray: false,
             launch_at_login: false,
+            quake_mode_hotkey: String::new(),
             confirm_on_close: true,
             open_new_connection_after_save: false,
+            browser_max_live_tabs: default_browser_max_live_tabs(),
             connection_type_layout: Default::default(),
             action_layouts: Default::default(),
             enable_screen_lock: false,
@@ -1330,6 +1415,63 @@ mod tests {
     }
 
     #[test]
+    fn browser_live_tabs_default_to_eight_and_are_clamped() {
+        use super::{
+            AppSettingsSummary, MAX_BROWSER_MAX_LIVE_TABS, MIN_BROWSER_MAX_LIVE_TABS,
+            normalize_browser_max_live_tabs,
+        };
+
+        assert_eq!(AppSettingsSummary::default().browser_max_live_tabs, 8);
+        // A summary serialized before the field existed must still load with the
+        // shipped default instead of failing.
+        let mut legacy = serde_json::to_value(AppSettingsSummary::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("browser_max_live_tabs");
+        let settings: AppSettingsSummary = serde_json::from_value(legacy).unwrap();
+        assert_eq!(settings.browser_max_live_tabs, 8);
+
+        assert_eq!(
+            normalize_browser_max_live_tabs(0),
+            MIN_BROWSER_MAX_LIVE_TABS
+        );
+        assert_eq!(normalize_browser_max_live_tabs(1), 1);
+        assert_eq!(normalize_browser_max_live_tabs(8), 8);
+        assert_eq!(normalize_browser_max_live_tabs(16), 16);
+        assert_eq!(
+            normalize_browser_max_live_tabs(u8::MAX),
+            MAX_BROWSER_MAX_LIVE_TABS
+        );
+    }
+
+    #[test]
+    fn page_scroll_overlap_defaults_on_for_legacy_settings_and_clamps() {
+        use super::{
+            AppSettingsSummary, DEFAULT_PAGE_SCROLL_OVERLAP_LINES, MAX_PAGE_SCROLL_OVERLAP_LINES,
+            normalize_page_scroll_overlap_lines,
+        };
+
+        let mut legacy = serde_json::to_value(AppSettingsSummary::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("interaction_page_scroll_overlap_lines");
+        let settings: AppSettingsSummary = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            settings.interaction_page_scroll_overlap_lines,
+            DEFAULT_PAGE_SCROLL_OVERLAP_LINES
+        );
+
+        assert_eq!(normalize_page_scroll_overlap_lines(0), 0);
+        assert_eq!(normalize_page_scroll_overlap_lines(3), 3);
+        assert_eq!(
+            normalize_page_scroll_overlap_lines(u32::MAX),
+            MAX_PAGE_SCROLL_OVERLAP_LINES
+        );
+    }
+
+    #[test]
     fn mac_matcher_defaults_on_for_legacy_settings_and_preserves_explicit_false() {
         for value in [serde_json::json!({}), serde_json::json!({"ipv4": false})] {
             let matchers: super::ActionLinksMatcherSettings =
@@ -1357,8 +1499,8 @@ mod tests {
     }
 
     use super::{
-        AppSettingsSummary, TransferBrowserViewMode, default_panel_open_mode,
-        normalize_panel_open_mode,
+        AppSettingsSummary, FileExplorerTypingMode, TransferBrowserViewMode,
+        default_panel_open_mode, normalize_panel_open_mode,
     };
 
     #[test]
@@ -1377,6 +1519,23 @@ mod tests {
         );
         assert_eq!(TransferBrowserViewMode::Tree.compat_value(), "tree");
         assert_eq!(TransferBrowserViewMode::List.compat_value(), "list");
+    }
+
+    #[test]
+    fn file_explorer_typing_mode_defaults_to_search_and_accepts_compat_values() {
+        assert_eq!(
+            FileExplorerTypingMode::from_compat_value(" SELECT "),
+            FileExplorerTypingMode::Select
+        );
+        assert_eq!(
+            FileExplorerTypingMode::from_compat_value("unknown"),
+            FileExplorerTypingMode::Search
+        );
+        assert_eq!(FileExplorerTypingMode::Select.compat_value(), "select");
+        assert_eq!(
+            AppSettingsSummary::default().ui_file_explorer_typing_mode,
+            FileExplorerTypingMode::Search
+        );
     }
 
     #[test]

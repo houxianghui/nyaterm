@@ -57,3 +57,4 @@ docs/
 # Local snapshot verification downloads (merge-upstream skill)
 dist-verify/
 dist-verify-gpui/
+.agents/

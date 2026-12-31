@@ -20,7 +20,7 @@ fn opening_file_manager_rechecks_deleted_changed_and_disabled_connections_before
     let mut cx = TestAppContext::single();
     let _cleanup = TestAppCleanup::new(&cx);
     let app = app_with_visible_local_session(&mut cx, root.path(), "existing");
-    let cx = session_focus_test_window(&mut cx, &app);
+    let cx = &mut session_focus_test_window(&mut cx, &app);
     for (replacement, error) in [
         (None, "savedConnections.fileManagerConnectionUnavailable"),
         (
@@ -40,7 +40,7 @@ fn opening_file_manager_rechecks_deleted_changed_and_disabled_connections_before
                 app.connection_state
                     .replace_loaded(replacement.into_iter().collect(), Vec::new());
                 app.open_saved_connection_file_manager_by_id("saved", window, cx);
-                assert_eq!(app.shell.status(), rust_i18n::t!(error));
+                assert_eq!(app.shell.status(), nyaterm_i18n::t!(error));
                 assert!(!app.session.start_has_pending());
                 assert_eq!(app.session.session_ids().collect::<Vec<_>>(), ["existing"]);
                 assert_eq!(app.session.active_id(), Some("existing"));
@@ -55,7 +55,7 @@ fn opening_file_manager_uses_latest_saved_configuration_and_starts_independent_s
     let mut cx = TestAppContext::single();
     let _cleanup = TestAppCleanup::new(&cx);
     let app = app_with_visible_local_session(&mut cx, root.path(), "existing");
-    let cx = session_focus_test_window(&mut cx, &app);
+    let cx = &mut session_focus_test_window(&mut cx, &app);
     // Keep any background connection attempt confined to a local fixture.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     cx.update(|window, cx| {

@@ -897,8 +897,7 @@ mod tests {
         // The wall budget can yield after any event. Require progress on
         // every timer tick, even if a cycle only processes one event.
         while queued > 0 {
-            cx.executor()
-                .advance_clock(TERMINAL_FRAME_APPLY_PRESSURE_INTERVAL);
+            cx.advance_clock(TERMINAL_FRAME_APPLY_PRESSURE_INTERVAL);
             cx.run_until_parked();
             let next = cx.update_entity(&app, |app, _| remaining(app));
             assert!(
@@ -948,7 +947,7 @@ mod tests {
         cx.update_entity(&app, |app, _| {
             assert_eq!(
                 app.cloud_sync.github_auth().message.as_deref(),
-                Some(rust_i18n::t!("settings.githubGistSlowDown").as_ref()),
+                Some(nyaterm_i18n::t!("settings.githubGistSlowDown").as_ref()),
                 "the polling event should already be applied"
             );
         });

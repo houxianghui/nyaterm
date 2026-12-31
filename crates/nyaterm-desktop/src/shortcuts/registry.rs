@@ -17,6 +17,8 @@ pub(crate) enum ShortcutId {
     TerminalCommandPrevious,
     TerminalCommandNext,
     TerminalCommandSelect,
+    FocusTerminalCommandNotes,
+    ToggleTerminalCommandNotesPanel,
     TerminalSelectAll,
     TerminalLocalMode,
     ManageSyncGroups,
@@ -49,6 +51,8 @@ pub(crate) enum ShortcutId {
     ZoomIn,
     ZoomOut,
     ResetZoom,
+    OpenAssets,
+    OpenMonitoring,
     OpenSettings,
     OpenChat,
     ShowAllCommands,
@@ -56,6 +60,7 @@ pub(crate) enum ShortcutId {
     UploadFile,
     DownloadFiles,
     CopySelectedConnections,
+    BrowserFillCredentials,
     LockScreen,
 }
 
@@ -71,6 +76,8 @@ impl ShortcutId {
             Self::TerminalCommandPrevious => "terminal.commandNav.prev",
             Self::TerminalCommandNext => "terminal.commandNav.next",
             Self::TerminalCommandSelect => "terminal.commandNav.select",
+            Self::FocusTerminalCommandNotes => "terminal.commandNotes.focus",
+            Self::ToggleTerminalCommandNotesPanel => "terminal.commandNotes.panel",
             Self::TerminalSelectAll => "terminal.selectAll",
             Self::TerminalLocalMode => "terminal.localMode",
             Self::ManageSyncGroups => "terminal.manageSyncGroups",
@@ -103,6 +110,8 @@ impl ShortcutId {
             Self::ZoomIn => "view.zoomIn",
             Self::ZoomOut => "view.zoomOut",
             Self::ResetZoom => "view.resetZoom",
+            Self::OpenAssets => "view.openAssets",
+            Self::OpenMonitoring => "view.openMonitoring",
             Self::OpenSettings => "view.openSettings",
             Self::OpenChat => "view.openChat",
             Self::ShowAllCommands => "view.showAllCommands",
@@ -110,6 +119,7 @@ impl ShortcutId {
             Self::UploadFile => "fileExplorer.upload",
             Self::DownloadFiles => "fileExplorer.downloadSelected",
             Self::CopySelectedConnections => "savedConnections.copySelected",
+            Self::BrowserFillCredentials => "browser.fillCredentials",
             Self::LockScreen => "special.lockScreen",
         }
     }
@@ -292,7 +302,7 @@ macro_rules! shortcut {
     };
 }
 
-pub(crate) const SHORTCUT_REGISTRY: [ShortcutDefinition; 49] = [
+pub(crate) const SHORTCUT_REGISTRY: [ShortcutDefinition; 54] = [
     shortcut!(
         TerminalCopy,
         Terminal,
@@ -380,6 +390,28 @@ pub(crate) const SHORTCUT_REGISTRY: [ShortcutDefinition; 49] = [
         "meta+shift+/",
         Supported,
         "Select and extend command blocks."
+    ),
+    shortcut!(
+        FocusTerminalCommandNotes,
+        Terminal,
+        "settings.shortcutLabels.focusCommandNotes",
+        Terminal,
+        ShortcutKind::Direct,
+        "ctrl+alt+shift+n",
+        "meta+alt+shift+n",
+        Supported,
+        "Focuses command notes for keyboard navigation."
+    ),
+    shortcut!(
+        ToggleTerminalCommandNotesPanel,
+        Terminal,
+        "settings.shortcutLabels.toggleCommandNotesPanel",
+        Terminal,
+        ShortcutKind::Direct,
+        "ctrl+alt+shift+m",
+        "meta+alt+shift+m",
+        Supported,
+        "Opens or closes the command notes panel."
     ),
     shortcut!(
         TerminalClear,
@@ -745,6 +777,28 @@ pub(crate) const SHORTCUT_REGISTRY: [ShortcutDefinition; 49] = [
         "Resets terminal font size."
     ),
     shortcut!(
+        OpenAssets,
+        View,
+        "settings.shortcutLabels.openAssets",
+        Workspace,
+        ShortcutKind::Direct,
+        "",
+        "",
+        Supported,
+        "Opens or activates the Assets tab."
+    ),
+    shortcut!(
+        OpenMonitoring,
+        View,
+        "settings.shortcutLabels.openMonitoring",
+        Workspace,
+        ShortcutKind::Direct,
+        "",
+        "",
+        Supported,
+        "Opens or activates the Monitoring tab."
+    ),
+    shortcut!(
         OpenSettings,
         View,
         "settings.shortcutLabels.openSettings",
@@ -764,7 +818,7 @@ pub(crate) const SHORTCUT_REGISTRY: [ShortcutDefinition; 49] = [
         "ctrl+alt+i",
         "meta+alt+i",
         Supported,
-        "Focuses the AI panel."
+        "Shows or hides the AI panel."
     ),
     shortcut!(
         ShowAllCommands,
@@ -820,6 +874,19 @@ pub(crate) const SHORTCUT_REGISTRY: [ShortcutDefinition; 49] = [
         "meta+alt+c",
         Supported,
         "Duplicates selected saved connections without secrets."
+    ),
+    shortcut!(
+        BrowserFillCredentials,
+        View,
+        "settings.shortcutLabels.browserFillCredentials",
+        Workspace,
+        ShortcutKind::Direct,
+        // KeePassXC's global auto-type chord, so the habit carries over. Linux
+        // input methods may claim it for Unicode entry; the binding is editable.
+        "ctrl+shift+u",
+        "meta+shift+u",
+        Supported,
+        "Fills the browser page's login form with the connection's credentials."
     ),
     shortcut!(
         LockScreen,

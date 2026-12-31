@@ -5,10 +5,10 @@ use nyaterm_core::ai::{
     AiAttachment,
     attachments::{self, AttachmentError},
 };
+use nyaterm_i18n::t;
 use nyaterm_preview::{ai_attachment, content::RasterImage};
 use nyaterm_store::StoreDomain;
 use nyaterm_ui::NyaDialogWindowExt as _;
-use rust_i18n::t;
 
 use super::state::attachments::DraftAttachment;
 use crate::{
@@ -87,7 +87,7 @@ impl NyaTermApp {
     }
 
     pub(in crate::features) fn paste_ai_attachment(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(clipboard) = cx.read_from_clipboard() else {
+        let Some(clipboard) = cx.read_clipboard(gpui::ClipboardKind::Standard) else {
             return false;
         };
         for entry in clipboard.into_entries() {

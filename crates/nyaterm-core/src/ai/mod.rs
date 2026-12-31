@@ -632,6 +632,8 @@ pub struct AiSettings {
     #[serde(default)]
     pub agent_auto_match_skills: bool,
     #[serde(default)]
+    pub send_with_modifier: bool,
+    #[serde(default)]
     pub max_agent_steps: Option<u16>,
     #[serde(default)]
     pub agent_step_timeout_ms: Option<u64>,
@@ -700,6 +702,8 @@ pub struct AiSession {
     pub external_session_id: Option<String>,
     #[serde(default)]
     pub backend_metadata: Option<AiSessionBackendMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_selection: Option<external_agents::CodexSelection>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -864,6 +868,8 @@ pub enum AiAction {
 #[serde(rename_all = "camelCase")]
 pub struct AiRequestOptions {
     #[serde(skip)]
+    pub codex_selection: Option<external_agents::CodexSelection>,
+    #[serde(skip)]
     pub skill: Option<skills::SkillContext>,
     #[serde(skip)]
     pub note_references: skills::NoteReferences,
@@ -894,6 +900,7 @@ pub struct AiRequestOptions {
 impl Default for AiRequestOptions {
     fn default() -> Self {
         Self {
+            codex_selection: None,
             skill: None,
             note_references: Default::default(),
             user_message_id: None,
@@ -1341,12 +1348,21 @@ pub fn redact_sensitive_text(input: &str) -> String {
     output
 }
 
+// Only unwrap a complete legacy envelope. Markdown can contain unrelated JSON examples.
+fn legacy_answer(content: &str) -> &str {
+    let text = content.trim();
+    text.strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|body| body.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(text)
+}
+
 pub fn parse_model_output(
     raw_text: &str,
     stream_reasoning: Option<String>,
 ) -> (String, Option<String>, Vec<AiCommandCard>) {
-    let candidate = extract_json_object(raw_text).unwrap_or_else(|| raw_text.trim().to_string());
-    match serde_json::from_str::<AiModelOutput>(&candidate) {
+    match serde_json::from_str::<AiModelOutput>(legacy_answer(raw_text)) {
         Ok(output) => {
             let text = if output.text.trim().is_empty() {
                 raw_text.trim().to_string()
@@ -1398,8 +1414,7 @@ pub fn extract_json_object(raw_text: &str) -> Option<String> {
 
 pub fn extract_text_from_assistant(content: &str) -> String {
     let trimmed = content.trim();
-    if let Some(json_str) = extract_json_object(trimmed)
-        && let Ok(output) = serde_json::from_str::<AiModelOutput>(&json_str)
+    if let Ok(output) = serde_json::from_str::<AiModelOutput>(legacy_answer(trimmed))
         && !output.text.trim().is_empty()
     {
         return output.text;

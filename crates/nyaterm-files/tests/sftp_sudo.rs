@@ -19,6 +19,7 @@ use std::time::Duration;
 struct Counts {
     authentications: AtomicUsize,
     ordinary: AtomicUsize,
+    ordinary_listings: AtomicUsize,
     elevated: AtomicUsize,
     renames: AtomicUsize,
     home_execs: AtomicUsize,
@@ -69,6 +70,9 @@ impl russh_sftp::server::Handler for SftpPeer {
             return Err(StatusCode::Eof);
         }
         self.listed = true;
+        if !self.root {
+            self.counts.ordinary_listings.fetch_add(1, Ordering::SeqCst);
+        }
         Ok(Name {
             id,
             files: vec![File::new(
@@ -223,11 +227,10 @@ async fn peer() -> (SshSessionConfig, Arc<Counts>, tokio::task::JoinHandle<()>) 
             "sftp-sudo-fixture",
         )
         .unwrap();
-        let config = Arc::new(server::Config {
-            keys: vec![key],
-            auth_rejection_time: Duration::ZERO,
-            ..Default::default()
-        });
+        let mut config = server::Config::default();
+        config.keys = vec![key];
+        config.auth_rejection_time = Duration::ZERO;
+        let config = Arc::new(config);
         let (socket, _) = listener.accept().await.unwrap();
         let session = server::run_stream(
             config,
@@ -340,7 +343,9 @@ async fn background_exec_cancellation_preserves_concurrent_sftp_on_the_same_tran
     files.await.unwrap();
     assert!(exited);
     assert_eq!(output, b"exec-output");
-    assert!(counts.ordinary.load(Ordering::SeqCst) >= 20);
+    // Browse channels are pooled; successful sibling reads, rather than newly
+    // opened subsystems, prove cancellation left SFTP on this transport usable.
+    assert!(counts.ordinary_listings.load(Ordering::SeqCst) >= 20);
     assert_eq!(counts.authentications.load(Ordering::SeqCst), 1);
     assert!(!connection.is_closed());
     tokio::task::spawn_blocking(move || connection.disconnect().unwrap())

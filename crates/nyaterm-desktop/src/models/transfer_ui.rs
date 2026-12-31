@@ -70,11 +70,10 @@ pub(crate) struct TransferBrowserFavoritesMenuState {
     pub(crate) y: Pixels,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TransferBrowserBreadcrumbSegment {
-    pub(crate) label: String,
-    pub(crate) path: String,
-}
+pub(crate) use nyaterm_file_browser_gpui::transfer_view::navigation::{
+    TransferBrowserBreadcrumbSegment, TransferBrowserChildrenMenuStatus,
+    TransferBrowserPathMenuKind,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TransferBrowserPathMenuState {
@@ -82,26 +81,6 @@ pub(crate) struct TransferBrowserPathMenuState {
     pub(crate) x: Pixels,
     pub(crate) y: Pixels,
     pub(crate) kind: TransferBrowserPathMenuKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TransferBrowserPathMenuKind {
-    Overflow {
-        segments: Vec<TransferBrowserBreadcrumbSegment>,
-    },
-    Children {
-        path: String,
-        branch_child_path: Option<String>,
-        request_id: Option<String>,
-        status: TransferBrowserChildrenMenuStatus,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TransferBrowserChildrenMenuStatus {
-    Loading,
-    Ready(Vec<SftpFileEntry>),
-    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -223,6 +202,18 @@ pub(crate) struct TransferPropertiesState {
     pub(crate) mode_value: String,
     pub(crate) owner_value: String,
     pub(crate) group_value: String,
+    pub(crate) owner_candidates: Vec<nyaterm_files::sftp::SftpRemoteIdentity>,
+    pub(crate) group_candidates: Vec<nyaterm_files::sftp::SftpRemoteIdentity>,
+    pub(crate) owner_picker_open: bool,
+    pub(crate) group_picker_open: bool,
+    pub(crate) owner_picker_filtering: bool,
+    pub(crate) group_picker_filtering: bool,
+    pub(crate) owner_catalog_loaded: bool,
+    pub(crate) group_catalog_loaded: bool,
+    pub(crate) owner_catalog_loading: bool,
+    pub(crate) group_catalog_loading: bool,
+    pub(crate) owner_catalog_generation: u64,
+    pub(crate) group_catalog_generation: u64,
     pub(crate) recursive: bool,
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,

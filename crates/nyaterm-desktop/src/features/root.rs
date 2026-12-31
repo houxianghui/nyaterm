@@ -6,8 +6,8 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, ObjectFit, Render,
     SharedString, Stateful, Window, canvas, deferred, div, img, prelude::*, px, rgb, rgba, svg,
 };
+use nyaterm_i18n::t;
 use nyaterm_ui::{radius_lg, radius_md, radius_sm};
-use rust_i18n::t;
 
 use super::NyaTermApp;
 use super::ai::AiFullAccessSetting;
@@ -185,13 +185,16 @@ impl NyaTermApp {
         text: String,
         cx: &mut Context<Self>,
     ) -> bool {
+        use nyaterm_i18n::t;
         use nyaterm_ui::notification::NyaNotificationKind;
-        use rust_i18n::t;
 
         // Preserve whitespace and never include clipboard contents in feedback.
         let copied = !text.is_empty();
         if copied {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(text),
+            );
         }
         self.notify_operation_at(
             target,
@@ -338,6 +341,7 @@ impl NyaTermApp {
     }
 
     pub(crate) fn start_after_window_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_page_scroll_overlap(cx);
         self.shell.capture_renderer(window);
         if let Some(handle) = window.window_handle().downcast::<nyaterm_ui::NyaRoot>() {
             self.shell.remember_main_window(handle);
@@ -1273,7 +1277,11 @@ impl NyaTermApp {
             .when(
                 self.commands.macros.recording.is_some()
                     || self.commands.macros.running.is_some()
-                    || self.commands.scripts.runs.iter().any(|run| !run.finished),
+                    || self.commands.scripts.runs.iter().any(|run| !run.finished)
+                    || self.session.active_id().is_some_and(|id| {
+                        let summary = self.session_triggers_summary(id);
+                        summary.muted || summary.tripped
+                    }),
                 |this| {
                     this.child(
                         div()
@@ -1466,6 +1474,9 @@ impl NyaTermApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.shell.set_activity_bar_drop_target(None) {
+            cx.notify();
+        }
         self.shell.panels.clear_floating_outside_press();
         if let Some(controller) = &self.desktop_controller {
             let _ = controller.update(cx, |controller, _| {
@@ -1840,7 +1851,7 @@ mod tests {
             summary.terminal_show_multi_line_paste_dialog = true;
             app.settings.replace_summary(summary);
         });
-        let cx = session_focus_test_window(&mut cx, &app);
+        let cx = &mut session_focus_test_window(&mut cx, &app);
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.paste_terminal_text("one\ntwo".into(), window, cx);
@@ -2134,9 +2145,8 @@ mod tests {
             }
         });
         let fixture_app = app.clone();
-        let (_, cx) =
+        let (_, ref mut cx) =
             cx.add_window_view(move |_, _| RootRenderBenchmarkFixture { app: fixture_app });
-        let cx: &mut VisualTestContext = cx;
 
         for _ in 0..12 {
             _ = forced_root_draw(&app, cx);

@@ -1,11 +1,11 @@
 use gpui::{
-    App, Context, FocusHandle, FontWeight, Hsla, IntoElement, RenderOnce, SharedString, Window,
-    div, prelude::*, px, rgb, svg,
+    App, Context, Entity, FocusHandle, FontWeight, Hsla, IntoElement, MouseButton, RenderOnce,
+    SharedString, Window, div, prelude::*, px, rgb, svg,
 };
 use nyaterm_core::truncate_preview;
+use nyaterm_i18n::t;
 use nyaterm_transport::SessionKind;
 use nyaterm_ui::{NyaButton, NyaButtonVariant, NyaDialogWindowExt as _, NyaScrollable as _};
-use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::formatting::session_kind_label;
@@ -98,6 +98,7 @@ impl NyaTermApp {
                     })),
             );
         }
+        let failure_target = target.clone();
         let retry = target.map(|target| {
             compact_button(format!("{id}-retry"), t!("tabCtx.reconnect"))
                 .variant(NyaButtonVariant::Primary)
@@ -138,6 +139,8 @@ impl NyaTermApp {
                 self.terminal.input_focus().clone(),
                 self.remote_desktop.focus().clone(),
             ],
+            app: cx.entity(),
+            failure_target,
         }
     }
 }
@@ -163,6 +166,8 @@ struct ConnectionFailureView {
     allow_focus: bool,
     surface_focus: Vec<FocusHandle>,
     corners: crate::models::WorkspaceCorners,
+    app: Entity<NyaTermApp>,
+    failure_target: Option<FailedConnectionTarget>,
 }
 
 impl RenderOnce for ConnectionFailureView {
@@ -191,6 +196,8 @@ impl RenderOnce for ConnectionFailureView {
         let show_error = !self.error.is_empty()
             && (!self.cancelled || self.error != t!("terminal.connectionCancelled").as_ref());
         let palette = self.palette;
+        let menu_app = self.app.clone();
+        let menu_target = self.failure_target.clone();
         div()
             .id(self.id.clone())
             .debug_selector(|| "failed-workspace-state".into())
@@ -200,6 +207,18 @@ impl RenderOnce for ConnectionFailureView {
             .min_w_0()
             .with_workspace_corners(self.corners)
             .bg(self.background)
+            // Right-clicking the failure page opens the same tab-action menu the
+            // strip shows for this entry (#1622 B1).
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                cx.stop_propagation();
+                let Some(target) = menu_target.clone() else {
+                    return;
+                };
+                let anchor = (f32::from(event.position.x), f32::from(event.position.y));
+                menu_app.update(cx, |app, cx| {
+                    app.open_connection_failure_page_actions(target, anchor, window, cx)
+                });
+            })
             .child(
                 div().size_full().overflow_y_scrollbar().child(
                     div()

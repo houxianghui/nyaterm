@@ -158,7 +158,7 @@ impl NyaTermApp {
             self.notify_operation(
                 "update-unsaved",
                 nyaterm_ui::notification::NyaNotificationKind::Warning,
-                rust_i18n::t!("updater.saveEditorsFirst").to_string(),
+                nyaterm_i18n::t!("updater.saveEditorsFirst").to_string(),
                 cx,
             );
             return;
@@ -231,7 +231,7 @@ mod tests {
             })
         });
 
-        let (_, window_cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut window_cx) = cx.add_window_view(|window, cx| {
             let content = cx.new(|_| EmptyView);
             nyaterm_ui::nya_root(content, window, cx)
         });

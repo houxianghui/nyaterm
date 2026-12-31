@@ -55,7 +55,7 @@ fn ime_native_bounds_follow_fractional_horizontal_scroll_on_soft_wrapped_lines()
     let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
     let app = app_with_visible_local_session(&mut cx, dir.path(), "s1");
     let surface = cx.update_entity(&app, |app, cx| app.ensure_terminal_surface("s1", cx));
-    let (_, vcx) = cx.add_window_view(|_, _| TerminalSurfaceLayoutTestView {
+    let (_, ref mut vcx) = cx.add_window_view(|_, _| TerminalSurfaceLayoutTestView {
         surface: surface.clone(),
         mounted: true,
     });
@@ -234,7 +234,7 @@ fn window_tint_and_transparent_surface_keep_explicit_and_inverse_ansi_background
         );
     });
     let rendered_surface = surface.clone();
-    let (host, vcx) = cx.add_window_view(move |_, _| TintedTerminal {
+    let (host, ref mut vcx) = cx.add_window_view(move |_, _| TintedTerminal {
         surface: rendered_surface,
         tint: gpui::rgba(0),
     });
@@ -277,6 +277,7 @@ fn overview_marker_buckets_reuse_arc_until_key_or_height_changes() {
             vec![TerminalOverviewMarker {
                 absolute_line: 50,
                 kind: TerminalOverviewMarkerKind::SelectedOccurrence,
+                command_block_id: None,
             }]
             .into(),
             100,
@@ -479,7 +480,7 @@ fn unwrapped_wheel_input_scrolls_only_the_requested_axis_once() {
             .horizontal_scroll
             .set_offset(point(px(-32.), px(0.)));
     });
-    let (_, vcx) = cx.add_window_view({
+    let (_, ref mut vcx) = cx.add_window_view({
         let surface = surface.clone();
         move |_, _| ScrollFixture { surface }
     });
@@ -1383,8 +1384,7 @@ fn keyword_highlight_deferred_task_coalesces_latest_snapshot_under_pressure() {
         surface.keyword_highlight_last_started_at = None;
     });
 
-    cx.executor()
-        .advance_clock(TERMINAL_KEYWORD_HIGHLIGHT_PRESSURE_THROTTLE);
+    cx.advance_clock(TERMINAL_KEYWORD_HIGHLIGHT_PRESSURE_THROTTLE);
     cx.run_until_parked();
 
     cx.read_entity(&surface, |surface, _| {
@@ -2323,6 +2323,7 @@ fn overview_marker_fast_scroll_benchmark() {
         .map(|index| TerminalOverviewMarker {
             absolute_line: index * 50,
             kind: TerminalOverviewMarkerKind::SelectedOccurrence,
+            command_block_id: None,
         })
         .collect::<Vec<_>>();
     surface.set_overview_markers(markers.into(), 100_000, 9);

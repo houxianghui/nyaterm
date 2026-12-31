@@ -72,7 +72,7 @@ fn mstsc_launch_result_updates_usage_only_on_success_and_never_registers_a_sessi
             assert_eq!(app.session.session_order(), &["existing"]);
         });
         let expected = if succeeds {
-            rust_i18n::t!("dialog.rdpMstscLaunched").to_string()
+            nyaterm_i18n::t!("dialog.rdpMstscLaunched").to_string()
         } else {
             super::super::mstsc::error_message(MstscError::Spawn(
                 std::io::ErrorKind::NotFound.into(),
@@ -149,7 +149,7 @@ fn mstsc_rejects_relay_before_reserving_tabs_loading_credentials_or_calling_laun
         } else {
             "dialog.rdpMstscWindowsOnly"
         };
-        assert_eq!(app.shell.status(), rust_i18n::t!(key));
+        assert_eq!(app.shell.status(), nyaterm_i18n::t!(key));
     });
 }
 
@@ -163,7 +163,7 @@ fn mstsc_start_keeps_the_current_input_focus_even_when_launch_validation_fails()
         app.sync_component_theme(cx);
         app.terminal.input_focus().clone()
     });
-    let (_, cx) = cx.add_window_view(move |window, cx| {
+    let (_, ref mut cx) = cx.add_window_view(move |window, cx| {
         let view = cx.new(|_| FocusHost(focus));
         nyaterm_ui::nya_root(view, window, cx)
     });

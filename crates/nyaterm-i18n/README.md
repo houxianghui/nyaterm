@@ -1,6 +1,6 @@
 # nyaterm-i18n
 
-Owns NyaTerm's seven translation catalogs, legacy locale aliases, stable
+Owns NyaTerm's translation catalogs, legacy locale aliases, stable
 picker ordering and one-time preload. It has no workspace or GPUI dependencies.
 
 ## Ownership
@@ -16,7 +16,7 @@ picker ordering and one-time preload. It has no workspace or GPUI dependencies.
 | `tests/source_keys.rs` | Literal translation references across all workspace consumers of this crate |
 
 The picker order is English, 简体中文, 繁體中文, 日本語, 한국어, Français,
-Português (Brasil). The `catalogs!` invocation in `src/catalog.rs` is the only
+Português (Brasil), Русский. The `catalogs!` invocation in `src/catalog.rs` is the only
 language list to maintain; it also generates test fixtures and rustc file tracking.
 
 ## Runtime integration
@@ -26,14 +26,16 @@ catalog is initialized once on a joined worker with a 16 MiB stack. Repeated
 calls return the same result. `apply_locale()` projects the persisted setting
 into rust-i18n's process-wide locale; it owns no persisted settings.
 
-Consumers retain ordinary `rust_i18n::t!` calls with an empty local catalog and
-`rust_i18n::i18n!("i18n-bridge", fallback = "en", backend = SharedCatalogBackend)`.
-The public backend adapter borrows the single catalog. Desktop still configures
+Consumers call `nyaterm_i18n::t!`, a declarative macro that expands directly
+to non-generic lookup functions (`tr_static`, `tr`, `tr_locale*`, `tr_args*`)
+borrowing the single catalog without invoking `rust-i18n`'s proc-macro at each
+call site. `SharedCatalogBackend` remains available for callers or tests that
+inspect catalogs through `rust_i18n::Backend`. Desktop still configures
 component labels and owns language-setting persistence.
 
 ## Maintaining translations
 
-Add copy to the existing feature namespace in all seven catalogs. Keep keys
+Add copy to the existing feature namespace in all catalogs. Keep keys
 stable and use `%{name}` interpolation with identical placeholder names in every
 language. UI catalogs use exactly one typographic ellipsis `…` (U+2026), at the
 end of the value except for the small inline allowlist in `src/tests.rs`; do not

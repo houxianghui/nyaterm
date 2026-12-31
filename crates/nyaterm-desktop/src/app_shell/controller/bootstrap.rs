@@ -72,12 +72,16 @@ impl DesktopController {
         let process_state = cx.new(|_| ProcessStateStore::new(snapshot));
         self.process_state = Some(process_state.clone());
         self.refresh_icon(cx);
+        self.sync_quake_shortcut(cx);
         cx.observe(&process_state, |controller, _, cx| {
+            controller.request_page_scroll_refresh(cx);
             controller.refresh_icon(cx);
+            controller.sync_quake_shortcut(cx);
             controller.request_tray_refresh(cx)
         })
         .detach();
         self.request_idle_lock_refresh(cx);
+        self.request_page_scroll_refresh(cx);
         crate::window_chrome::request_window_decoration_refresh(cx);
         let workspace_ids = self.windows.keys().copied().collect::<Vec<_>>();
         for workspace_id in workspace_ids {
@@ -151,6 +155,7 @@ impl DesktopController {
         ) {
             crate::window_chrome::request_window_decoration_refresh(cx);
             self.request_idle_lock_refresh(cx);
+            self.request_page_scroll_refresh(cx);
         }
         let Some(process_state) = self.process_state.clone() else {
             return;

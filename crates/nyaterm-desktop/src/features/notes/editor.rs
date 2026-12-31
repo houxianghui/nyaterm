@@ -14,13 +14,13 @@ use gpui::{
     WeakEntity, Window, div, prelude::*, px, rgb,
 };
 use nyaterm_core::{NoteDocument, NotesSnapshot};
+use nyaterm_i18n::t;
 use nyaterm_store::{StoreDomain, store_request};
 use nyaterm_ui::text::{NyaTextFormat, NyaTextState};
 use nyaterm_ui::{
     NyaConfirmDialog, NyaDialogFooter, NyaDialogWindowExt as _, NyaDocumentEditorEvent,
     NyaDocumentEditorState, NyaInput, NyaInputEvent, NyaInputShell, NyaInputState,
 };
-use rust_i18n::t;
 
 use crate::features::{
     NyaTermApp,
@@ -161,7 +161,10 @@ impl NoteEditor {
                 TitleMenuCommand::TerminalCopy => {
                     let text = self.markdown_preview.selected_text(cx);
                     if !text.is_empty() {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            gpui::ClipboardItem::new_string(text),
+                        );
                     }
                     return;
                 }

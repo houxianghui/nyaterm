@@ -3,10 +3,10 @@ use gpui::{Context, Entity, IntoElement, Window, div, prelude::*, px};
 use nyaterm_core::models::android::{
     AndroidScreenSettings, CaptureOrientation, ScreenQualityPreset,
 };
+use nyaterm_i18n::t;
 use nyaterm_ui::{
     NyaNumberInput, NyaNumberInputOptions, NyaNumberInputState, NyaSelectOption, NyaSwitch,
 };
-use rust_i18n::t;
 
 pub(super) struct ScreenSettingsDraft {
     settings: AndroidScreenSettings,
@@ -365,7 +365,7 @@ mod tests {
             );
         });
         let host = cx.new(|_| Host(app.clone()));
-        let (_, vcx) =
+        let (_, ref mut vcx) =
             cx.add_window_view(move |window, cx| nyaterm_ui::nya_root(host.clone(), window, cx));
         vcx.update(|window, cx| {
             window.activate_window();

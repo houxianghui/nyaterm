@@ -767,7 +767,8 @@ fn terminal_frame_pipeline_background_chunks_are_deterministic_after_priority_sn
             | TerminalFrameEvent::ClearExceptInput(_)
             | TerminalFrameEvent::Search(_)
             | TerminalFrameEvent::Rekeyed { .. }
-            | TerminalFrameEvent::CommandNavigation { .. } => None,
+            | TerminalFrameEvent::CommandNavigation { .. }
+            | TerminalFrameEvent::TriggerMatched { .. } => None,
         })
         .expect("visible priority request should emit a snapshot");
     let expected = terminal_frame_snapshot_with_scroll_window(&reference, 0, true);
@@ -3062,6 +3063,10 @@ fn synthetic_command_blocks_preserve_order_without_recording_or_output_observers
                 host: None,
                 port: None,
                 username: None,
+                cols: 80,
+                rows: 24,
+                term_type: Some("xterm-256color".into()),
+                encoding: "UTF-8".into(),
                 started_at: time::OffsetDateTime::now_utc(),
             },
             RecordingProfile {

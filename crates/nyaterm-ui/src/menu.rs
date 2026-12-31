@@ -33,7 +33,13 @@ const NYA_MENU_ITEM_GAP: f32 = 8.;
 const NYA_SUBMENU_OVERLAP: f32 = 8.;
 
 #[derive(Default)]
-struct PopupFocusRegistry(HashMap<WindowId, Vec<(WeakEntity<PopupMenu>, FocusHandle)>>);
+struct PopupFocusRegistry(HashMap<WindowId, Vec<PopupEntry>>);
+
+/// One NyaTerm popup: where its focus lives and where it is painted.
+struct PopupEntry {
+    menu: WeakEntity<PopupMenu>,
+    focus: FocusHandle,
+}
 
 impl Global for PopupFocusRegistry {}
 
@@ -43,24 +49,47 @@ pub fn nya_popup_is_active(window: &Window, cx: &mut App) -> bool {
     nya_popup_menu_is_active(window, cx) || crate::selection::select_popup_is_active(window, cx)
 }
 
-/// Native child surfaces must yield to menus painted by GPUI. Read the menu's
-/// actual focus ownership instead of mirroring open/closed state in desktop.
-pub fn nya_popup_menu_is_active(window: &Window, cx: &mut App) -> bool {
+/// Whether a popup is painted in the window scene, where a native child surface
+/// would cover it.
+///
+/// A popup presented on the native overlay surface is composed above the child
+/// instead, so it does not force the child to hide: that is the difference
+/// between a webview blanking out whenever a menu opens and the page staying
+/// visible underneath one.
+pub fn nya_popup_obscures_native_surface(window: &Window, cx: &mut App) -> bool {
+    active_popup_menus(window, cx).any(|above_native| !above_native)
+        || crate::selection::select_popup_is_active(window, cx)
+}
+
+fn active_popup_menus(window: &Window, cx: &mut App) -> impl Iterator<Item = bool> {
     let registry = cx.default_global::<PopupFocusRegistry>();
     registry.0.retain(|_, entries| {
-        entries.retain(|(menu, _)| menu.upgrade().is_some());
+        entries.retain(|entry| entry.menu.upgrade().is_some());
         !entries.is_empty()
     });
-    let handles: Vec<_> = registry
+    let active: Vec<(FocusHandle, WeakEntity<PopupMenu>)> = registry
         .0
         .get(&window.window_handle().window_id())
         .into_iter()
         .flatten()
-        .map(|(_, focus)| focus.clone())
+        .map(|entry| (entry.focus.clone(), entry.menu.clone()))
         .collect();
-    handles
-        .iter()
-        .any(|focus| focus.contains_focused(window, cx))
+    // Read where the menu paints right now: a cached bar menu keeps its entity
+    // across opens, so a value captured when it was first built never follows
+    // the surface the workspace moved to.
+    active
+        .into_iter()
+        .filter(|(focus, _)| focus.contains_focused(window, cx))
+        .map(|(_, menu)| {
+            menu.upgrade()
+                .is_some_and(|menu| menu.read(cx).presents_above_native())
+        })
+}
+
+/// Native child surfaces must yield to menus painted by GPUI. Read the menu's
+/// actual focus ownership instead of mirroring open/closed state in desktop.
+pub fn nya_popup_menu_is_active(window: &Window, cx: &mut App) -> bool {
+    active_popup_menus(window, cx).next().is_some()
 }
 
 /// `PopupMenu` chooses a submenu's side from the parent menu's `max_width` and
@@ -136,18 +165,28 @@ pub(crate) fn style_nya_popup_menu(
     window: &Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let entry = (cx.entity().downgrade(), menu.focus_handle(cx));
+    let menu_id = cx.entity().entity_id();
+    let entry = PopupEntry {
+        menu: cx.entity().downgrade(),
+        focus: menu.focus_handle(cx),
+    };
     cx.default_global::<PopupFocusRegistry>()
         .0
         .retain(|_, entries| {
-            entries.retain(|(menu, _)| menu.upgrade().is_some());
+            entries.retain(|entry| entry.menu.upgrade().is_some());
             !entries.is_empty()
         });
-    cx.default_global::<PopupFocusRegistry>()
+    let entries = cx
+        .default_global::<PopupFocusRegistry>()
         .0
         .entry(window.window_handle().window_id())
-        .or_default()
-        .push(entry);
+        .or_default();
+    if !entries
+        .iter()
+        .any(|existing| existing.menu.entity_id() == menu_id)
+    {
+        entries.push(entry);
+    }
     let metrics = crate::sizing::window_ui_metrics(window, cx);
     let (min_width, max_width) = resolved_menu_widths_for_metrics(min_width, max_width, metrics);
     menu.appearance(nya_popup_menu_appearance(metrics))
@@ -1304,7 +1343,7 @@ mod tests {
 
     use gpui::{
         Context, IntoElement, MouseButton, MouseDownEvent, Render, SharedString, TestAppContext,
-        VisualTestContext, Window, div, point, prelude::*, px, uniform_list,
+        Window, div, point, prelude::*, px, uniform_list,
     };
 
     use super::{
@@ -1338,7 +1377,7 @@ mod tests {
     ) {
         cx.update(gpui_kit::init);
         let selected = Rc::new(Cell::new(false));
-        let (_, cx) = cx.add_window_view({
+        let (_, ref mut cx) = cx.add_window_view({
             let selected = selected.clone();
             move |_, _| SourceChoiceFixture(selected.clone())
         });
@@ -1379,14 +1418,24 @@ mod tests {
 
     #[gpui::test]
     fn popup_query_releases_dismissed_and_destroyed_menus(cx: &mut TestAppContext) {
-        use super::{nya_popup_is_active, style_nya_popup_menu};
+        use super::{PopupFocusRegistry, nya_popup_is_active, style_nya_popup_menu};
         use gpui::Focusable as _;
         use gpui_kit::component::menu::PopupMenu;
         cx.update(gpui_kit::init);
-        let cx = cx.add_empty_window();
+        let cx = &mut cx.add_empty_window();
         let weak = cx.update(|window, cx| {
             let menu = PopupMenu::build(window, cx, |menu, window, cx| {
-                style_nya_popup_menu(menu, None, None, window, cx)
+                let menu = style_nya_popup_menu(menu, None, None, window, cx);
+                let menu = style_nya_popup_menu(menu, None, None, window, cx);
+                assert_eq!(
+                    cx.default_global::<PopupFocusRegistry>()
+                        .0
+                        .get(&window.window_handle().window_id())
+                        .map_or(0, Vec::len),
+                    1,
+                    "re-rendering a popup must not duplicate focus registry entries"
+                );
+                menu
             });
             let focus = menu.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -1806,13 +1855,12 @@ mod tests {
     fn action_bar_enabled_button_can_be_used_with_keyboard(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let invoked = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, ref mut cx) = cx.add_window_view({
             let invoked = invoked.clone();
             move |_, _| ActionBarFixture {
                 invoked: invoked.clone(),
             }
         });
-        let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -1841,7 +1889,7 @@ mod tests {
         let current_triggered = Rc::new(Cell::new(false));
         let parent_triggered = Rc::new(Cell::new(false));
         let entry_triggered = Rc::new(Cell::new(false));
-        let (_, cx) = cx.add_window_view({
+        let (_, ref mut cx) = cx.add_window_view({
             let target = target.clone();
             let current_triggered = current_triggered.clone();
             let parent_triggered = parent_triggered.clone();
@@ -1853,7 +1901,6 @@ mod tests {
                 entry_triggered: entry_triggered.clone(),
             }
         });
-        let cx: &mut VisualTestContext = cx;
         cx.run_until_parked();
         cx.update(|window, cx| {
             _ = window.draw(cx);

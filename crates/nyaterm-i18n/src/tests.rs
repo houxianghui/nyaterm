@@ -3,15 +3,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use regex::Regex;
 
-use crate::catalog::CATALOGS;
 use crate::locale::detect_locale_from_list;
+use crate::registry::CATALOGS;
 use crate::{available_locales, locale_display_name, normalize_locale};
 
 /// Translate against an explicit language instead of the process-wide locale,
 /// so no test has to touch `rust_i18n::set_locale` and race the others.
 fn text(language: &str, key: &'static str) -> Cow<'static, str> {
     let locale = normalize_locale(language);
-    rust_i18n::t!(key, locale = locale.as_ref())
+    crate::t!(key, locale = locale.as_ref())
 }
 
 fn catalog_source(locale: &str) -> &'static str {
@@ -22,10 +22,8 @@ fn catalog_source(locale: &str) -> &'static str {
         .1
 }
 
-mod catalog;
-
 fn flatten(json: &str) -> HashMap<String, String> {
-    catalog::parse(json).expect("catalog must contain unique string translations")
+    crate::source::parse(json).expect("catalog must contain unique string translations")
 }
 
 const INLINE_ELLIPSIS_KEYS: &[&str] = &[
@@ -73,7 +71,7 @@ fn placeholder_names(value: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn every_android_label_and_error_is_translated_in_all_seven_catalogs() {
+fn every_android_label_and_error_is_translated_in_all_catalogs() {
     crate::preload().unwrap();
     let english = flatten(catalog_source("en"));
     let keys: Vec<_> = english
@@ -94,7 +92,7 @@ fn every_android_label_and_error_is_translated_in_all_seven_catalogs() {
                 "{locale}: {key}"
             );
             assert_eq!(
-                rust_i18n::t!(key.as_str(), locale = *locale),
+                crate::t!(key.as_str(), locale = *locale),
                 value.as_str(),
                 "{locale}: {key}"
             );
@@ -103,7 +101,7 @@ fn every_android_label_and_error_is_translated_in_all_seven_catalogs() {
 }
 
 #[test]
-fn browser_proxy_labels_are_translated_in_all_seven_catalogs() {
+fn browser_proxy_labels_are_translated_in_all_catalogs() {
     crate::preload().unwrap();
     let english = flatten(catalog_source("en"));
     for key in [
@@ -125,7 +123,7 @@ fn browser_proxy_labels_are_translated_in_all_seven_catalogs() {
                 "{locale}: {key} placeholders"
             );
             assert_eq!(
-                rust_i18n::t!(key, locale = *locale),
+                crate::t!(key, locale = *locale),
                 value.as_str(),
                 "{locale}: {key}"
             );
@@ -221,6 +219,9 @@ fn normalizes_region_and_script_aliases_onto_canonical_ids() {
     assert_eq!(normalize_locale("ko-KR"), "ko");
     assert_eq!(normalize_locale("fr"), "fr");
     assert_eq!(normalize_locale("fr-FR"), "fr");
+    for russian in ["ru", "ru-RU", "ru_RU", "ru_RU.UTF-8", " RU-ru "] {
+        assert_eq!(normalize_locale(russian), "ru", "for {russian:?}");
+    }
     for portuguese in ["pt", "pt-BR", "pt_BR", "pt-PT", "pt-BR ", " PT "] {
         assert_eq!(normalize_locale(portuguese), "pt-BR", "for {portuguese:?}");
     }
@@ -243,6 +244,7 @@ fn system_locale_detection_maps_to_shipped_catalogs() {
         ("ko-KR", "ko"),
         ("fr-FR", "fr"),
         ("pt-PT", "pt-BR"),
+        ("ru-RU", "ru"),
         ("de-DE", "en"),
         ("zh_CN.UTF-8", "zh-CN"),
         ("en_US.UTF-8", "en"),
@@ -294,7 +296,7 @@ fn available_locales_follow_the_canonical_menu_order() {
         "language picker catalogs changed"
     );
 
-    let loaded = rust_i18n::available_locales!()
+    let loaded = crate::available_locales()
         .into_iter()
         .map(|locale| locale.into_owned())
         .collect::<HashSet<_>>();
@@ -316,9 +318,17 @@ fn shared_backend_matches_every_source_translation_without_fallback() {
     crate::preload().unwrap();
     for (locale, json) in CATALOGS {
         let source = flatten(json);
-        let loaded = crate::SharedCatalogBackend
+        let entries = crate::SharedCatalogBackend
             .messages_for_locale(locale)
-            .expect("registered catalog")
+            .expect("registered catalog");
+        assert!(
+            entries.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "{locale} keys must be strictly sorted"
+        );
+        for (key, text) in &entries {
+            assert_eq!(crate::tr_locale(locale, key), *text, "{locale}: {key}");
+        }
+        let loaded = entries
             .into_iter()
             .map(|(key, value)| (key.into_owned(), value.into_owned()))
             .collect::<HashMap<_, _>>();
@@ -361,6 +371,7 @@ fn every_shipped_locale_names_itself_for_the_language_pickers() {
     assert_eq!(locale_display_name("ko"), "한국어");
     assert_eq!(locale_display_name("fr"), "Français");
     assert_eq!(locale_display_name("pt-BR"), "Português (Brasil)");
+    assert_eq!(locale_display_name("ru"), "Русский");
 }
 
 #[test]
@@ -514,7 +525,7 @@ fn title_bar_date_renders_through_the_catalog() {
     assert_eq!(text("en", "titleBar.weekday.monday"), "Mon");
     assert_eq!(text("zh-CN", "titleBar.weekday.monday"), "周一");
     assert_eq!(
-        rust_i18n::t!(
+        crate::t!(
             "titleBar.dateTime",
             locale = "en",
             date = "2026-07-27",
@@ -524,7 +535,7 @@ fn title_bar_date_renders_through_the_catalog() {
         "Mon, 2026-07-27 09:05"
     );
     assert_eq!(
-        rust_i18n::t!(
+        crate::t!(
             "titleBar.dateTime",
             locale = "zh-CN",
             date = "2026-07-27",
@@ -543,7 +554,7 @@ fn connection_editor_algorithm_and_telnet_labels_are_localized() {
     assert_eq!(text("en", "dialog.telnetAutoLogin"), "Auto Login");
     assert_eq!(text("zh-CN", "dialog.telnetAutoLogin"), "自动登录");
     assert_eq!(
-        rust_i18n::t!(
+        crate::t!(
             "dialog.algorithmUnsupportedError",
             locale = "en",
             algorithm = "future-kex",

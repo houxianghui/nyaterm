@@ -13,9 +13,11 @@ use crate::shortcuts;
 pub(crate) enum TitleMenuCommand {
     NewWindow,
     NewSession,
+    TemporaryConnection,
     DefaultSessionSettings,
     OpenFileManager,
     OpenAssets,
+    OpenMonitoring,
     ImportConfig,
     ExportConfig,
     ZoomIn,
@@ -86,6 +88,8 @@ impl TitleMenuCommand {
             Self::TerminalClear => Box::new(shortcuts::TerminalClear),
             Self::TerminalLocalMode => Box::new(shortcuts::TerminalLocalMode),
             Self::ManageSyncGroups => Box::new(shortcuts::ManageSyncGroups),
+            Self::OpenAssets => Box::new(shortcuts::OpenAssets),
+            Self::OpenMonitoring => Box::new(shortcuts::OpenMonitoring),
             Self::OpenSettings => Box::new(shortcuts::OpenSettings),
             Self::ToggleLeftSidebar => Box::new(shortcuts::ToggleLeftSidebar),
             Self::ToggleRightSidebar => Box::new(shortcuts::ToggleRightSidebar),
@@ -112,9 +116,11 @@ impl TitleMenuCommand {
                 | Self::ViewLogs
                 | Self::NewWindow
                 | Self::NewSession
+                | Self::TemporaryConnection
                 | Self::DefaultSessionSettings
                 | Self::OpenFileManager
                 | Self::OpenAssets
+                | Self::OpenMonitoring
                 | Self::ImportConfig
                 | Self::ExportConfig
                 | Self::OpenSettings

@@ -1,5 +1,3 @@
-mod font_row_motion;
-
 use crate::features::pages::settings::global_search::item as settings_search_item;
 use crate::features::pages::settings::settings_preference_rows;
 use crate::features::pages::settings::settings_preference_toggle_row;
@@ -9,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, CursorStyle, DragMoveEvent, Empty,
@@ -32,9 +30,13 @@ use crate::features::{
 };
 use crate::theme::ThemePalette;
 
-use super::super::{settings_preference_row, settings_preference_section, settings_switch};
+use super::super::{settings_preference_section, settings_switch};
 use super::window_background::AppearanceOpacity;
-use font_row_motion::{FontRowMotion, FontStackLayout};
+use nyaterm_settings_gpui::font_row_motion::{FontRowMotion, FontStackLayout};
+use nyaterm_settings_gpui::sections::appearance::{
+    appearance_form_section_with_action, appearance_icon_button, appearance_icon_text_button,
+    appearance_settings_field,
+};
 
 struct AppearanceFontStackPresentation {
     terminal: bool,
@@ -413,17 +415,15 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.theme_palette();
-        let (title, desc, raw, fallback) = if terminal {
+        let (title, raw, fallback) = if terminal {
             (
                 t!("settings.terminalFontFamily"),
-                t!("settings.terminalFontFamilyDesc"),
                 self.settings.summary().terminal_font_family.clone(),
                 "JetBrains Mono",
             )
         } else {
             (
                 t!("settings.uiFontFamily"),
-                t!("settings.uiFontFamilyDesc"),
                 self.settings.summary().ui_font_family.clone(),
                 "Inter",
             )
@@ -596,14 +596,8 @@ impl SettingsPanel {
             } else {
                 "settings.uiFontFamily"
             },
-            appearance_form_section_with_action(
-                palette,
-                title,
-                Some(desc.into()),
-                add_action,
-                content,
-            )
-            .into_any_element(),
+            appearance_form_section_with_action(palette, title, None, add_action, content)
+                .into_any_element(),
             cx,
         )
     }
@@ -1121,57 +1115,6 @@ impl SettingsPanel {
 
 type AppearanceClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-fn appearance_form_section_with_action(
-    palette: ThemePalette,
-    title: impl Into<SharedString>,
-    desc: Option<SharedString>,
-    action: impl IntoElement,
-    content: impl IntoElement,
-) -> impl IntoElement {
-    nyaterm_ui::presentation::forms::settings_section_body(
-        palette,
-        Some(div().child(title.into()).into_any_element()),
-        desc,
-        Some(action.into_any_element()),
-        content.into_any_element(),
-        nyaterm_ui::presentation::forms::SettingsSectionStyle::Grouped,
-    )
-}
-
-fn appearance_settings_field(
-    palette: ThemePalette,
-    content_width: f32,
-    label: impl Into<SharedString>,
-    desc: Option<SharedString>,
-    control: impl IntoElement,
-) -> impl IntoElement {
-    settings_preference_row(
-        palette,
-        content_width,
-        label.into(),
-        desc,
-        control.into_any_element(),
-    )
-}
-
-fn appearance_icon_text_button(
-    palette: ThemePalette,
-    id: &'static str,
-    icon_path: &'static str,
-    label: impl Into<SharedString>,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    nyaterm_ui::NyaButton::new(id, label)
-        .form_control()
-        .icon(icon_path)
-        .text_color(rgb(if icon_path == "icons/fe/delete.svg" {
-            palette.danger
-        } else {
-            palette.text
-        }))
-        .on_click(on_click)
-}
-
 fn appearance_font_drag_handle(
     presentation: &AppearanceFontStackPresentation,
     index: usize,
@@ -1265,21 +1208,6 @@ fn appearance_font_drag_handle(
         ))
 }
 
-fn appearance_icon_button(
-    palette: ThemePalette,
-    id: String,
-    icon_path: &'static str,
-    tooltip: impl Into<SharedString>,
-    on_click: AppearanceClickHandler,
-) -> impl IntoElement {
-    nyaterm_ui::NyaButton::new(id, "")
-        .form_control()
-        .icon(icon_path)
-        .text_color(rgb(palette.danger))
-        .tooltip(tooltip)
-        .on_click(on_click)
-}
-
 fn appearance_wallpaper_drop_path(paths: &[PathBuf]) -> Option<&Path> {
     let [path] = paths else {
         return None;
@@ -1366,17 +1294,13 @@ mod tests {
         app
     }
 
-    fn wallpaper_window<'a>(
-        cx: &'a mut TestAppContext,
+    fn wallpaper_window(
+        cx: &mut TestAppContext,
         app: &Entity<NyaTermApp>,
-    ) -> (
-        Entity<SettingsPanel>,
-        Rc<Cell<usize>>,
-        &'a mut VisualTestContext,
-    ) {
+    ) -> (Entity<SettingsPanel>, Rc<Cell<usize>>, VisualTestContext) {
         let panel = cx.update_entity(app, |app, _| app.settings_panel.clone());
         let paints = Rc::new(Cell::new(0));
-        let (_, vcx) = cx.add_window_view({
+        let (_, mut vcx) = cx.add_window_view({
             let panel = panel.clone();
             let paints = paints.clone();
             move |_, cx| {
@@ -1387,7 +1311,6 @@ mod tests {
                 }
             }
         });
-        let vcx: &mut VisualTestContext = vcx;
         vcx.run_until_parked();
         vcx.update(|window, cx| {
             _ = window.draw(cx);
@@ -1529,7 +1452,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app(&mut cx, temp.path());
-        let (_panel, _paints, vcx) = wallpaper_window(&mut cx, &app);
+        let (_panel, _paints, ref mut vcx) = wallpaper_window(&mut cx, &app);
         let before = vcx.update(|_, cx| app.read(cx).settings.summary().clone());
         let before_store_message =
             vcx.update(|_, cx| app.read(cx).settings.store_status().message.to_string());
@@ -1577,7 +1500,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app(&mut cx, temp.path());
-        let (_panel, _paints, vcx) = wallpaper_window(&mut cx, &app);
+        let (_panel, _paints, ref mut vcx) = wallpaper_window(&mut cx, &app);
         let before = vcx.update(|_, cx| app.read(cx).settings.summary().clone());
 
         dispatch_wallpaper_drop(vcx, external_paths([path.clone()]));
@@ -1606,7 +1529,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app(&mut cx, temp.path());
-        let (panel, _paints, vcx) = wallpaper_window(&mut cx, &app);
+        let (panel, _paints, ref mut vcx) = wallpaper_window(&mut cx, &app);
         let current = temp.path().join("current.png").display().to_string();
         let cached_image = image();
         vcx.update(|_, cx| {
@@ -1670,7 +1593,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app(&mut cx, temp.path());
-        let (panel, paints, vcx) = wallpaper_window(&mut cx, &app);
+        let (panel, paints, ref mut vcx) = wallpaper_window(&mut cx, &app);
         assert_wallpaper_preview_visible(vcx, &panel, false);
 
         vcx.update(|window, cx| {

@@ -1048,6 +1048,7 @@ fn exports_and_imports_portable_snapshot() {
             is_open: false,
             auto_open: true,
             bind_localhost: true,
+            bind_address: None,
             group_id: Some("tg-1".to_string()),
         }])
         .expect("seed tunnels");
@@ -2432,6 +2433,7 @@ fn load_tunnels_reads_legacy_tunnel_table() {
         is_open: true,
         auto_open: true,
         bind_localhost: true,
+        bind_address: None,
         group_id: None,
     };
     let txn = store.db.begin_write().expect("txn");
@@ -3731,6 +3733,8 @@ fn save_general_and_diagnostics_settings_roundtrip() {
     summary.startup_restore_window_layout = false;
     summary.minimize_to_tray = true;
     summary.launch_at_login = true;
+    assert!(summary.quake_mode_hotkey.is_empty());
+    summary.quake_mode_hotkey = "ctrl+alt+backquote".into();
     summary.confirm_on_close = false;
     summary.open_new_connection_after_save = true;
     summary.language = "zh-CN".to_string();
@@ -3739,6 +3743,7 @@ fn save_general_and_diagnostics_settings_roundtrip() {
     assert!(!saved.startup_restore_window_layout);
     assert!(saved.minimize_to_tray);
     assert!(saved.launch_at_login);
+    assert_eq!(saved.quake_mode_hotkey, "ctrl+alt+backquote");
     assert!(!saved.confirm_on_close);
     assert!(saved.open_new_connection_after_save);
     assert_eq!(saved.language, "zh-CN");
@@ -3803,7 +3808,7 @@ fn save_general_settings_preserves_every_shipped_ui_language() {
     let store = ConnectionStore::open(&dir).expect("store");
     let mut summary = store.load_app_settings_summary().expect("load");
 
-    for language in ["en", "zh-CN", "zh-TW", "ja", "ko", "fr", "pt-BR"] {
+    for language in ["en", "zh-CN", "zh-TW", "ja", "ko", "fr", "pt-BR", "ru"] {
         summary.language = language.to_string();
         let saved = store.save_general_settings(&summary).expect("save general");
         assert_eq!(saved.language, language, "saved summary for {language}");
@@ -3814,6 +3819,13 @@ fn save_general_settings_preserves_every_shipped_ui_language() {
             "persisted ui.language for {language}"
         );
     }
+
+    drop(store);
+    let store = ConnectionStore::open(&dir).expect("reopen settings");
+    assert_eq!(
+        store.load_app_settings_summary().expect("reload").language,
+        summary.language
+    );
 
     // Legacy aliases stay untouched in storage; the UI resolves them on read.
     summary.language = "pt_BR".to_string();
@@ -4362,6 +4374,39 @@ fn retired_ime_setting_survives_loading_and_saving_interaction_settings() {
 }
 
 #[test]
+fn interaction_default_encoding_roundtrips_all_supported_charsets() {
+    let dir = unique_temp_dir("interaction-default-encoding");
+    let store = ConnectionStore::open(&dir).expect("store");
+    let mut settings = store.load_app_settings_summary().expect("load");
+
+    for encoding in nyaterm_core::character_encoding::CharacterEncoding::ALL {
+        settings.interaction_default_encoding = encoding.label().to_string();
+        let saved = store
+            .save_interaction_settings(&settings)
+            .expect("save interaction settings");
+        assert_eq!(saved.interaction_default_encoding, encoding.label());
+
+        let raw = store.load_settings_value().expect("raw settings");
+        assert_eq!(raw["interaction"]["default_encoding"], encoding.label());
+
+        let loaded = store.load_app_settings_summary().expect("reload");
+        assert_eq!(loaded.interaction_default_encoding, encoding.label());
+    }
+
+    settings.interaction_default_encoding = "shift-jis".to_string();
+    let saved = store
+        .save_interaction_settings(&settings)
+        .expect("save alias");
+    assert_eq!(saved.interaction_default_encoding, "Shift_JIS");
+
+    settings.interaction_default_encoding = "unsupported-encoding".to_string();
+    let saved = store
+        .save_interaction_settings(&settings)
+        .expect("save unsupported encoding");
+    assert_eq!(saved.interaction_default_encoding, "UTF-8");
+}
+
+#[test]
 fn app_settings_summary_reads_and_updates_host_key_policy() {
     let dir = unique_temp_dir("settings-summary");
     let store = ConnectionStore::open(&dir).expect("store");
@@ -4448,6 +4493,7 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
             "quick_cmd_view_mode": "compact",
             "quick_cmd_sort_mode": "useCount",
             "file_explorer_view_mode": "tree",
+            "file_explorer_typing_mode": "select",
             "file_explorer_show_hidden_files": false,
             "file_explorer_auto_sync_cwd_connection_ids": ["conn-1", "conn-1", " ", "conn-2"],
             "file_explorer_favorite_dirs_by_connection_id": {
@@ -4526,6 +4572,10 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
         summary.ui_file_explorer_view_mode,
         nyaterm_core::TransferBrowserViewMode::Tree
     );
+    assert_eq!(
+        summary.ui_file_explorer_typing_mode,
+        nyaterm_core::FileExplorerTypingMode::Select
+    );
     assert!(!summary.ui_file_explorer_show_hidden_files);
     assert_eq!(
         summary.ui_file_explorer_auto_sync_cwd_connection_ids,
@@ -4577,6 +4627,11 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
     assert_eq!(summary.interaction_tab_middle_click_action, "close_tab");
     assert_eq!(summary.interaction_tab_right_click_action, "copy_tab_name");
     assert_eq!(summary.interaction_default_encoding, "GBK");
+    // The fixture predates the field, so it must default to the shipped overlap.
+    assert_eq!(
+        summary.interaction_page_scroll_overlap_lines,
+        nyaterm_core::models::settings::DEFAULT_PAGE_SCROLL_OVERLAP_LINES
+    );
     assert_eq!(summary.host_key_policy, "strict");
     assert_eq!(summary.transfer_download_path, "/tmp/downloads");
     assert!(summary.transfer_ask_save_location);
@@ -4621,6 +4676,7 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
     );
     assert!(summary.startup_mode.restores_last_session());
     assert!(summary.minimize_to_tray);
+    assert!(summary.quake_mode_hotkey.is_empty());
     assert!(!summary.confirm_on_close);
     assert!(summary.enable_screen_lock);
     assert_eq!(summary.idle_lock_minutes, 12);
@@ -4769,6 +4825,7 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
 
     let mut favorite_update = summary.clone();
     favorite_update.ui_file_explorer_view_mode = nyaterm_core::TransferBrowserViewMode::List;
+    favorite_update.ui_file_explorer_typing_mode = nyaterm_core::FileExplorerTypingMode::Search;
     favorite_update.ui_file_explorer_show_hidden_files = true;
     favorite_update.ui_file_explorer_auto_sync_cwd_connection_ids = vec![
         "conn-3".to_string(),
@@ -4800,6 +4857,10 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
         nyaterm_core::TransferBrowserViewMode::List
     );
     assert_eq!(
+        updated.ui_file_explorer_typing_mode,
+        nyaterm_core::FileExplorerTypingMode::Search
+    );
+    assert_eq!(
         updated
             .ui_file_explorer_favorite_dirs_by_connection_id
             .get("conn-2"),
@@ -4814,6 +4875,10 @@ fn app_settings_summary_reads_and_updates_host_key_policy() {
     assert_eq!(
         json_path(&stored, &["ui", "file_explorer_view_mode"]).and_then(|value| value.as_str()),
         Some("list")
+    );
+    assert_eq!(
+        json_path(&stored, &["ui", "file_explorer_typing_mode"]).and_then(|value| value.as_str()),
+        Some("search")
     );
     assert_eq!(
         json_path(
@@ -6825,6 +6890,74 @@ fn ai_settings_encrypt_and_merge_masked_provider_secrets() {
             .is_none()
     );
 
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn ai_settings_profile_command_policy_survives_reopen_and_can_be_cleared() {
+    use nyaterm_core::ai::external_agents::command_execution_mode;
+    use nyaterm_core::{AgentCommandExecutionMode as Mode, AiAgentKind};
+
+    let dir = unique_temp_dir("ai-command-policy");
+    let store = ConnectionStore::open(&dir).unwrap();
+    let mut raw = default_settings_value();
+    raw["ai"] = serde_json::json!({
+        "schema_version": 8,
+        "agent_command_execution_mode": "auto",
+        "external_agent_permission_mode": "confirm",
+        "external_agents": [{
+            "id": "builtin-codex", "name": "Codex", "strategy": "codex",
+            "executable": "codex-acp", "enabled": true, "futureField": 123
+        }]
+    });
+    store.save_settings_value(&raw).unwrap();
+    let mut settings = store.load_ai_settings().unwrap();
+    assert_eq!(
+        command_execution_mode(&settings, &AiAgentKind::Codex),
+        Some(Mode::ConfirmEach)
+    );
+    settings.external_agents.as_mut().unwrap()[0].terminal_command_policy = Some(Mode::Auto);
+    store.save_ai_settings(settings).unwrap();
+    drop(store);
+
+    let store = ConnectionStore::open(&dir).unwrap();
+    let mut settings = store.load_ai_settings().unwrap();
+    assert_eq!(
+        command_execution_mode(&settings, &AiAgentKind::Codex),
+        Some(Mode::Auto)
+    );
+    use nyaterm_core::ai::external_agents::permissions::Rule;
+    let profile = &mut settings.external_agents.as_mut().unwrap()[0];
+    let mut permissions = profile.permissions(&settings.external_agent_permission_mode);
+    assert_eq!(permissions.matching_preset(), None);
+    assert_eq!(permissions.read_files, Rule::Ask);
+    permissions.read_files = Rule::Allow;
+    permissions.delete_files = Rule::Deny;
+    profile.terminal_command_policy = None;
+    profile.tool_permissions = Some(permissions);
+    store.save_ai_settings(settings).unwrap();
+    drop(store);
+
+    let store = ConnectionStore::open(&dir).unwrap();
+    let mut settings = store.load_ai_settings().unwrap();
+    let profile = &mut settings.external_agents.as_mut().unwrap()[0];
+    assert_eq!(profile.tool_permissions, Some(permissions));
+    assert_eq!(profile.extra["futureField"], 123);
+    profile.reset_permissions();
+    store.save_ai_settings(settings).unwrap();
+    drop(store);
+
+    let store = ConnectionStore::open(&dir).unwrap();
+    let settings = store.load_ai_settings().unwrap();
+    assert_eq!(
+        command_execution_mode(&settings, &AiAgentKind::Codex),
+        Some(Mode::ConfirmEach)
+    );
+    assert_eq!(
+        settings.external_agents.unwrap()[0].extra["futureField"],
+        123
+    );
+    drop(store);
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -9240,6 +9373,12 @@ fn recording_input_opt_in_preserves_legacy_unknown_fields_sync_and_backup() {
         .unwrap();
     let mut settings = source.load_app_settings_summary().unwrap();
     assert!(!settings.recording_include_input);
+    assert_eq!(
+        settings.recording_default_mode,
+        nyaterm_core::RecordingMode::Transcript
+    );
+    settings.recording_default_mode = nyaterm_core::RecordingMode::Asciicast;
+    settings.recording_path_template = "{session}.cast.zst".to_string();
     settings.recording_include_input = true;
     source.save_recording_settings(&settings).unwrap();
     assert_eq!(
@@ -9254,6 +9393,12 @@ fn recording_input_opt_in_preserves_legacy_unknown_fields_sync_and_backup() {
         snapshot.recalculate_hash().unwrap();
         let target = ConnectionStore::open(&target_dir).unwrap();
         target.apply_raw_portable_snapshot(&snapshot).unwrap();
+        let restored = target.load_app_settings_summary().unwrap();
+        assert_eq!(
+            restored.recording_default_mode,
+            nyaterm_core::RecordingMode::Asciicast
+        );
+        assert_eq!(restored.recording_path_template, "{session}.cast.zst");
         assert!(
             target
                 .load_app_settings_summary()
@@ -11145,6 +11290,31 @@ fn legacy_post_login_commands_keep_literal_backslashes_without_a_new_field() {
         .unwrap();
     assert!(!loaded.interpret_escapes);
     assert_eq!(serde_json::to_value(loaded).unwrap(), original);
+    drop(store);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn page_scroll_overlap_round_trips_and_clamps() {
+    let dir = unique_temp_dir("page-scroll-overlap");
+    let store = ConnectionStore::open(&dir).unwrap();
+    let mut settings = store.load_app_settings_summary().unwrap();
+    assert_eq!(
+        settings.interaction_page_scroll_overlap_lines,
+        nyaterm_core::models::settings::DEFAULT_PAGE_SCROLL_OVERLAP_LINES
+    );
+
+    for requested in [0_u32, 3, 99] {
+        settings.interaction_page_scroll_overlap_lines = requested;
+        let saved = store.save_interaction_settings(&settings).unwrap();
+        let loaded = store.load_app_settings_summary().unwrap();
+        let expected =
+            nyaterm_core::models::settings::normalize_page_scroll_overlap_lines(requested);
+        assert_eq!(saved.interaction_page_scroll_overlap_lines, expected);
+        assert_eq!(loaded.interaction_page_scroll_overlap_lines, expected);
+        let raw = store.load_settings_value().unwrap();
+        assert_eq!(raw["interaction"]["page_scroll_overlap_lines"], expected);
+    }
     drop(store);
     std::fs::remove_dir_all(dir).ok();
 }

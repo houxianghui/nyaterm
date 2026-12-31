@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use gpui::{
     Animation, AnimationExt as _, AppContext as _, Context, Entity, FontWeight, IntoElement,
@@ -227,9 +227,10 @@ impl Render for AboutDialog {
                                         use nyaterm_ui::notification::{
                                             NyaNotificationKind, NyaNotificationWindowExt as _,
                                         };
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            support_info.clone(),
-                                        ));
+                                        cx.write_clipboard(
+                                            gpui::ClipboardKind::Standard,
+                                            gpui::ClipboardItem::new_string(support_info.clone()),
+                                        );
                                         window.notify_operation(
                                             "support-info-copied",
                                             NyaNotificationKind::Success,
@@ -343,7 +344,7 @@ mod tests {
         let app = app_with_visible_local_session(&mut cx, root.path(), "about-animation");
         app.update(&mut cx, |app, cx| app.sync_component_theme(cx));
         let host = cx.new(|_| Host);
-        let (_, cx) = cx.add_window_view(move |window, cx| nya_root(host, window, cx));
+        let (_, ref mut cx) = cx.add_window_view(move |window, cx| nya_root(host, window, cx));
 
         cx.update(|window, cx| {
             app.update(cx, |app, cx| app.open_about(window, cx));
@@ -357,13 +358,13 @@ mod tests {
         assert!(cx.debug_bounds("about-logo").is_some());
 
         // Advance past the brand entrance choreography before reopening.
-        cx.executor().advance_clock(ABOUT_ENTRANCE_DURATION);
+        cx.advance_clock(ABOUT_ENTRANCE_DURATION);
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
         // Dismiss and re-enter: the original static logo mounts cleanly.
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_millis(250));
+        cx.advance_clock(Duration::from_millis(250));
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);

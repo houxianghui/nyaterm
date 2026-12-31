@@ -593,8 +593,7 @@ mod tests {
     #[gpui::test]
     fn side_popover_is_adjacent_to_and_top_aligned_with_its_trigger(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (_, cx) = cx.add_window_view(|_, _| SidePopoverFixture);
-        let cx: &mut VisualTestContext = cx;
+        let (_, ref mut cx) = cx.add_window_view(|_, _| SidePopoverFixture);
         draw(cx);
         draw(cx);
 
@@ -608,8 +607,7 @@ mod tests {
     #[gpui::test]
     fn right_side_popover_is_adjacent_to_and_top_aligned_with_its_trigger(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (_, cx) = cx.add_window_view(|_, _| RightSidePopoverFixture);
-        let cx: &mut VisualTestContext = cx;
+        let (_, ref mut cx) = cx.add_window_view(|_, _| RightSidePopoverFixture);
         draw(cx);
         draw(cx);
 
@@ -623,8 +621,7 @@ mod tests {
     #[gpui::test]
     fn side_popover_in_flow_scroll_area_handles_wheel_input(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (_, cx) = cx.add_window_view(|_, _| SidePopoverFixture);
-        let cx: &mut VisualTestContext = cx;
+        let (_, ref mut cx) = cx.add_window_view(|_, _| SidePopoverFixture);
         draw(cx);
         draw(cx);
 
@@ -687,14 +684,13 @@ mod tests {
     fn side_popover_outside_click_closes_and_notifies_its_owner(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let outside_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, ref mut cx) = cx.add_window_view({
             let outside_clicks = outside_clicks.clone();
             move |_, _| SidePopoverDismissFixture {
                 open: true,
                 outside_clicks,
             }
         });
-        let cx: &mut VisualTestContext = cx;
         draw(cx);
         draw(cx);
         assert!(cx.debug_bounds("dismiss-side-popover-content").is_some());
@@ -748,14 +744,13 @@ mod tests {
 
         cx.update(gpui_kit::init);
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let (view, cx) = cx.add_window_view({
+        let (view, ref mut cx) = cx.add_window_view({
             let changes = changes.clone();
             move |_, _| ControlledFixture {
                 open: true,
                 changes,
             }
         });
-        let cx: &mut VisualTestContext = cx;
         draw(cx);
         draw(cx);
         assert!(cx.debug_bounds("controlled-popover-content").is_some());
@@ -777,7 +772,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let popup_clicks = Rc::new(Cell::new(0));
         let lower_clicks = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view({
+        let (_, ref mut cx) = cx.add_window_view({
             let popup_clicks = popup_clicks.clone();
             let lower_clicks = lower_clicks.clone();
             move |_, _| PopoverFixture {
@@ -785,7 +780,6 @@ mod tests {
                 lower_clicks,
             }
         });
-        let cx: &mut VisualTestContext = cx;
         draw(cx);
 
         let trigger = cx.debug_bounds("anchored-popover-trigger").unwrap();
@@ -862,7 +856,7 @@ mod tests {
     #[gpui::test]
     fn nested_popovers_share_click_boundary_and_forget_closed_children(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, _| NestedPopoverFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, _| NestedPopoverFixture {
             group: Default::default(),
             parent_open: true,
             child_open: true,

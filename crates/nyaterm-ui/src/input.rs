@@ -312,6 +312,7 @@ pub struct NyaInputState {
     applied_masked: bool,
     multi_line: bool,
     submit_on_enter: bool,
+    secondary_submit_only: bool,
     code: bool,
     language: Option<SharedString>,
     rows: Option<usize>,
@@ -355,6 +356,7 @@ impl NyaInputState {
             applied_masked: false,
             multi_line: false,
             submit_on_enter: false,
+            secondary_submit_only: false,
             code: false,
             language: None,
             rows: None,
@@ -441,6 +443,18 @@ impl NyaInputState {
             state.update(cx, |state, cx| state.set_auto_grow(rows.0, rows.1, cx));
         }
         cx.notify();
+    }
+
+    /// Keep a mounted composer and its selection when changing the send shortcut.
+    pub fn set_secondary_submit_only(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.secondary_submit_only == enabled {
+            return;
+        }
+        self.secondary_submit_only = enabled;
+        self.submit_on_enter = !enabled;
+        if let Some(ComponentState::Textarea(state)) = &self.state {
+            state.update(cx, |state, cx| state.set_submit_on_enter(!enabled, cx));
+        }
     }
 
     /// Send plain Enter through the multi-line input; Shift+Enter inserts a newline.
@@ -862,10 +876,10 @@ fn forward_input_event(
             }
             cx.emit(NyaInputEvent::Changed(value));
         }
-        // Multi-line boxes also emit PressEnter for `Shift+Enter`, where the
-        // component itself inserted the newline; only an unmodified Enter
-        // means submit.
-        InputEvent::PressEnter { shift, .. } if !shift => {
+        // Textareas emit PressEnter even when they already inserted a newline.
+        InputEvent::PressEnter { shift, secondary }
+            if !shift && (!state.secondary_submit_only || *secondary) =>
+        {
             cx.emit(NyaInputEvent::Submitted(value));
         }
         InputEvent::PressEnter { .. } => {}
@@ -1816,7 +1830,7 @@ impl RenderOnce for NyaInputShell {
                 let enabled = [
                     editable && copyable,
                     copyable,
-                    editable && cx.read_from_clipboard().is_some(),
+                    editable && cx.read_clipboard(gpui::ClipboardKind::Standard).is_some(),
                     true,
                 ];
                 let mut items = Vec::with_capacity(5);
@@ -1951,7 +1965,7 @@ mod tests {
             }
         }
         cx.update(gpui_kit::init);
-        let (fixture, cx) =
+        let (fixture, ref mut cx) =
             cx.add_window_view(|_, cx| Inline(cx.new(|cx| NyaInputState::new(cx, "Group"))));
         let field = fixture.read_with(cx, |view, _| view.0.clone());
         cx.update(|window, cx| {
@@ -2037,7 +2051,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
         cx.run_until_parked();
         let bounds = cx.debug_bounds("secret-input").unwrap();
         let button = cx.debug_bounds("nya-input-mask-toggle").unwrap();
@@ -2065,7 +2079,7 @@ mod tests {
     #[gpui::test]
     fn unfocused_external_sync_keeps_latest_value_before_render(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
         for latest in ["fixture secret", "external C"] {
             cx.update(|window, cx| {
@@ -2091,7 +2105,7 @@ mod tests {
     ) {
         use gpui::EntityInputHandler as _;
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
         for presentation in 0..3 {
             fixture.update(cx, |fixture, cx| {
@@ -2144,7 +2158,7 @@ mod tests {
     #[gpui::test]
     fn secret_toggle_is_keyboard_accessible_and_disabled_with_its_input(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
         cx.update(|window, cx| {
             _ = window.draw(cx);
@@ -2185,7 +2199,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
         fixture.update(cx, |fixture, cx| {
             fixture.custom = true;
@@ -2295,7 +2309,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| InputHeightFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| InputHeightFixture {
             height: 68.,
             footer: false,
             flexible: cx.new(|cx| NyaInputState::new(cx, "draft\nsecond line").multi_line(Some(4))),
@@ -2389,7 +2403,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| {
             let field = cx.new(|cx| NyaInputState::new(cx, "one").auto_grow(3, 6));
             let observation = cx.observe(&field, |_, _, cx| cx.notify());
             BoundedAutoGrowFixture {
@@ -2478,7 +2492,7 @@ mod tests {
     #[gpui::test]
     fn bounded_auto_grow_recomputes_wrapping_after_width_changes(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| {
             let field = cx.new(|cx| NyaInputState::new(cx, "words ".repeat(25)).auto_grow(3, 6));
             let observation = cx.observe(&field, |_, _, cx| cx.notify());
             BoundedAutoGrowFixture {
@@ -2545,7 +2559,7 @@ mod tests {
     #[gpui::test]
     fn auto_grow_textarea_follows_its_lines_up_to_the_row_limit(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| AutoGrowFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| AutoGrowFixture {
             field: cx.new(|cx| NyaInputState::new(cx, "one").auto_grow(1, 4)),
         });
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
@@ -2614,7 +2628,7 @@ mod tests {
     #[gpui::test]
     fn popup_input_menu_reuses_edit_actions_and_restores_input_focus(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| InputContextMenuFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| InputContextMenuFixture {
             field: cx.new(|cx| NyaInputState::new(cx, "hello").multi_line(Some(3))),
         });
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
@@ -2637,7 +2651,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text()),
                 Some("hello".into())
             );
             assert!(field.read(cx).component_focus_handle(cx).is_focused(window));
@@ -2659,7 +2674,10 @@ mod tests {
 
         cx.update(|window, cx| {
             field.update(cx, |field, cx| field.select_all(window, cx));
-            cx.write_to_clipboard(ClipboardItem::new_string("world".into()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("world".into()),
+            );
         });
         cx.run_until_parked();
         open_input_context_menu(cx);
@@ -2679,14 +2697,17 @@ mod tests {
     #[gpui::test]
     fn readonly_popup_input_menu_allows_copy_without_editing(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| InputContextMenuFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| InputContextMenuFixture {
             field: cx.new(|cx| NyaInputState::new(cx, "read only").readonly(true)),
         });
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
         cx.update(|window, cx| {
             _ = window.draw(cx);
             field.update(cx, |field, cx| field.select_all(window, cx));
-            cx.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("replacement".into()),
+            );
         });
         cx.run_until_parked();
         open_input_context_menu(cx);
@@ -2695,7 +2716,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text()),
                 Some("replacement".into())
             );
         });
@@ -2709,7 +2731,8 @@ mod tests {
         );
         cx.update(|_, cx| {
             assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text()),
+                cx.read_clipboard(gpui::ClipboardKind::Standard)
+                    .and_then(|item| item.text()),
                 Some("read only".into())
             );
         });
@@ -2824,7 +2847,7 @@ mod tests {
 
         cx.update(gpui_kit::init);
         let position = Rc::new(Cell::new(0));
-        let (fixture, cx) = cx.add_window_view({
+        let (fixture, ref mut cx) = cx.add_window_view({
             let position = position.clone();
             move |_, cx| EnterFixture {
                 field: cx.new(|cx| NyaInputState::new(cx, "")),
@@ -2881,7 +2904,7 @@ mod tests {
             }
         }
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| Fixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| Fixture {
             field: cx.new(|cx| NyaInputState::new(cx, "/root")),
             height: 20.,
         });
@@ -2939,7 +2962,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let tabs = Rc::new(Cell::new(0));
         let escapes = Rc::new(Cell::new(0));
-        let (fixture, cx) = cx.add_window_view({
+        let (fixture, ref mut cx) = cx.add_window_view({
             let tabs = tabs.clone();
             let escapes = escapes.clone();
             move |_, cx| Fixture {
@@ -2994,7 +3017,7 @@ mod tests {
         use gpui::EntityInputHandler as _;
         cx.update(gpui_kit::init);
         let submitted = Rc::new(Cell::new(0));
-        let (fixture, cx) = cx.add_window_view({
+        let (fixture, ref mut cx) = cx.add_window_view({
             let submitted = submitted.clone();
             move |_, cx| CompositionFormFixture {
                 field: cx.new(|cx| NyaInputState::new(cx, "")),
@@ -3046,7 +3069,7 @@ mod tests {
     ) {
         use gpui::EntityInputHandler as _;
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| SecretInputFixture::new(0, cx));
         let field = fixture.read_with(cx, |fixture, _| fixture.field.clone());
         cx.update(|window, cx| {
             field.update(cx, |state, cx| state.set_content_silent("", cx));
@@ -3133,7 +3156,7 @@ mod tests {
     ) {
         cx.update(gpui_kit::init);
         let saved = Rc::new(Cell::new(0));
-        let (fixture, cx) = cx.add_window_view(|_, cx| ScriptFormFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| ScriptFormFixture {
             previous: cx.new(|cx| NyaInputState::new(cx, "previous")),
             script: cx.new(|cx| {
                 NyaInputState::new(cx, "echo first\necho second")
@@ -3250,7 +3273,7 @@ mod tests {
     fn ancestor_key_listener_does_not_block_plain_or_masked_ascii_input(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let handled = Rc::new(Cell::new(0));
-        let (fixture, cx) = cx.add_window_view({
+        let (fixture, ref mut cx) = cx.add_window_view({
             let handled = Rc::clone(&handled);
             move |_, cx| AncestorKeyListenerFixture {
                 plain: cx.new(|cx| NyaInputState::new(cx, "")),
@@ -3283,7 +3306,7 @@ mod tests {
     ) {
         cx.update(gpui_kit::init);
         let submitted = Rc::new(Cell::new(0));
-        let (fixture, cx) = cx.add_window_view({
+        let (fixture, ref mut cx) = cx.add_window_view({
             let submitted = Rc::clone(&submitted);
             move |_, cx| SubmitOnEnterFixture {
                 field: cx.new(|cx| {
@@ -3320,6 +3343,26 @@ mod tests {
         assert_eq!(submitted.get(), 1);
         assert_eq!(submissions.get(), 1);
         assert_eq!(field.read_with(cx, |field, cx| field.value(cx)), "\nhello");
+
+        field.update(cx, |field, cx| field.set_secondary_submit_only(true, cx));
+        cx.simulate_keystrokes("enter shift-enter");
+        cx.run_until_parked();
+        assert_eq!(submissions.get(), 1);
+        assert_eq!(
+            field.read_with(cx, |field, cx| field.value(cx)),
+            "\n\n\nhello"
+        );
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-enter"
+        } else {
+            "ctrl-enter"
+        });
+        cx.run_until_parked();
+        assert_eq!(submissions.get(), 2);
+        field.update(cx, |field, cx| field.set_secondary_submit_only(false, cx));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(submissions.get(), 3);
     }
 
     #[test]
@@ -3385,11 +3428,13 @@ mod tests {
                     NyaInputShell::new("paste-field", &self.field)
                         .multi_line()
                         .on_paste(move |_, cx| {
-                            let image = cx.read_from_clipboard().is_some_and(|item| {
-                                item.entries()
-                                    .iter()
-                                    .any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)))
-                            });
+                            let image = cx
+                                .read_clipboard(gpui::ClipboardKind::Standard)
+                                .is_some_and(|item| {
+                                    item.entries().iter().any(|entry| {
+                                        matches!(entry, gpui::ClipboardEntry::Image(_))
+                                    })
+                                });
                             if image {
                                 images.set(images.get() + 1);
                             }
@@ -3399,7 +3444,7 @@ mod tests {
             }
         }
         cx.update(gpui_kit::init);
-        let (fixture, cx) = cx.add_window_view(|_, cx| Fixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| Fixture {
             field: cx.new(|cx| NyaInputState::new(cx, "").multi_line(Some(2))),
             images: Rc::new(Cell::new(0)),
         });
@@ -3407,7 +3452,10 @@ mod tests {
         cx.update(|window, cx| {
             _ = window.draw(cx);
             field.update(cx, |field, cx| field.focus_with_cursor_at_end(window, cx));
-            cx.write_to_clipboard(ClipboardItem::new_string("plain text".into()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("plain text".into()),
+            );
         });
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {
             "cmd-v"
@@ -3420,7 +3468,8 @@ mod tests {
             "plain text"
         );
         cx.update(|_, cx| {
-            cx.write_to_clipboard(
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
                 gpui::Image::from_bytes(gpui::ImageFormat::PNG, vec![1, 2, 3]).into(),
             )
         });

@@ -17,7 +17,7 @@ use nyaterm_core::ai::external_agents::{
     display_name, is_enabled, model_label as model_label_for_agent, profiles,
 };
 use nyaterm_core::truncate_preview;
-use rust_i18n::t;
+use nyaterm_i18n::t;
 use std::sync::Arc;
 
 impl NyaTermApp {
@@ -71,11 +71,8 @@ impl NyaTermApp {
             mode_label,
             selected_model_id,
             model_label,
-            execution_mode: self
-                .ai
-                .settings_config()
-                .agent_command_execution_mode
-                .clone(),
+            execution_mode: self.ai.command_execution_mode(),
+            profile_policy: self.ai.profile_policy(),
         }
     }
 
@@ -109,6 +106,9 @@ impl NyaTermApp {
             self.refresh_run_center_attention(cx);
         }
         self.ai.clear_panel_refresh_request();
+        if self.panel_is_rendered(crate::models::NavItem::AiAssistant) {
+            self.ensure_codex_models(false, cx);
+        }
         let snapshot = self.build_ai_panel_snapshot(cx);
         let panel = self.ai_panel.clone();
         let pending_changed =
@@ -175,6 +175,7 @@ impl NyaTermApp {
             })
             .collect::<Vec<_>>()
             .into();
+        let session_labels = self.ai_session_display_labels();
         let target_session_ids = self.ai.chat_target_session_ids().to_vec();
         let target_sessions = target_session_ids
             .iter()
@@ -183,7 +184,10 @@ impl NyaTermApp {
                     .session_info(session_id)
                     .map(|session| AiTargetSession {
                         session_id: session_id.clone(),
-                        label: self.session.display_name_by_info(&session),
+                        label: session_labels
+                            .get(session_id)
+                            .cloned()
+                            .unwrap_or_else(|| self.session.display_name_by_info(&session)),
                     })
             })
             .collect::<Vec<_>>()
@@ -222,7 +226,10 @@ impl NyaTermApp {
                         .iter()
                         .any(|session_id| session_id == &session.id),
                     kind: crate::features::formatting::session_kind_label(session.kind).to_string(),
-                    label: self.session.display_name_by_info(&session),
+                    label: session_labels
+                        .get(&session.id)
+                        .cloned()
+                        .unwrap_or_else(|| self.session.display_name_by_info(&session)),
                     session_id: session.id,
                 })
                 .collect::<Vec<_>>()
@@ -239,6 +246,17 @@ impl NyaTermApp {
         } else {
             t!("ai.composerAsk")
         };
+        let prompt_placeholder = if enabled {
+            format!(
+                "{} · {}",
+                prompt_placeholder,
+                nyaterm_ai_gpui::components::send_shortcut(
+                    self.ai.settings_config().send_with_modifier
+                )
+            )
+        } else {
+            prompt_placeholder.to_string()
+        };
         let prompt_draft = self.ai.chat_prompt_draft().to_string();
         self.ensure_text_input(
             "ai.chat.prompt",
@@ -254,6 +272,13 @@ impl NyaTermApp {
         // be drafted; sending stays blocked until the run settles.
         prompt_input.update(cx, |input, cx| {
             input.set_disabled(!enabled, cx);
+            input.set_secondary_submit_only(
+                self.ai.settings_config().send_with_modifier
+                    && !note_open
+                    && !skill_open
+                    && !self.ai.chat_mention_is_open(),
+                cx,
+            );
             input.set_auto_grow(3, 6, cx);
             input.set_placeholder(prompt_placeholder, cx);
         });
@@ -314,6 +339,7 @@ impl NyaTermApp {
             native_run,
             native_approvals,
             acp_approvals: self.ai.acp_approval_views().into(),
+            acp_questions: self.ai.acp_question_view(),
             native_questionnaire,
             ui_font_family: if self.settings.summary().ui_font_family.trim().is_empty() {
                 crate::features::shell::gpui_ui_font_fallback().into()
@@ -345,6 +371,7 @@ impl NyaTermApp {
                 .collect(),
             agent_label: display_name(self.ai.settings_config(), &self.ai.chat_agent_kind()),
             external_agent,
+            codex: self.ai.codex_controls(),
             external_model_label: model_label_for_agent(
                 self.ai.settings_config(),
                 &self.ai.chat_agent_kind(),
@@ -360,6 +387,7 @@ impl NyaTermApp {
             attachments: self.ai.attachment_drafts().to_vec().into(),
             attachments_ready: self.ai.attachments_ready(),
             prompt_draft,
+            send_with_modifier: self.ai.settings_config().send_with_modifier,
             prompt_input,
             composer_min_height: self.ai.composer_min_height(),
             composer_resizing: self.ai.composer_is_resizing(),
@@ -457,6 +485,10 @@ impl NyaTermApp {
                 .collect::<Vec<_>>()
                 .into(),
             current_ai_session_id: self.ai.chat_session_id().to_string(),
+            owner_instance: self
+                .session
+                .active_id()
+                .and_then(|id| self.session.input_instance(id)),
             owner_terminal_id: self.session.active_id().map(str::to_string),
             last_agent_kind: self.ai.last_agent_kind(),
             owner_connection_id: self
@@ -468,11 +500,9 @@ impl NyaTermApp {
             history_error: self.ai.history_error().map(str::to_string),
             history_actions_disabled: self.ai.history_actions_are_disabled(),
             execution_menu_open: self.ai.panel_execution_menu_is_open(),
-            command_execution_mode: self
-                .ai
-                .settings_config()
-                .agent_command_execution_mode
-                .clone(),
+            command_execution_mode: self.ai.command_execution_mode(),
+            profile_policy: self.ai.profile_policy(),
+            permission_edit: self.ai.permission_edit().cloned(),
             background_execution_enabled: self
                 .ai
                 .settings_config()

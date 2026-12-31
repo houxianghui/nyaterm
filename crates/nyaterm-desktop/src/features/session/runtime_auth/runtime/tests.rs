@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use gpui::AppContext as _;
+use gpui::TestBackgroundExecutorExt as _;
 
 use nyaterm_core::test_support::TestTempDir;
 use nyaterm_core::{SavedConnection, SavedPassword, SshKey};
@@ -351,7 +352,7 @@ fn authentication_uses_and_remembers_credentials_without_unlocking_plaintext(
             })
             .unwrap()
     });
-    let cx = session_focus_test_window(cx, &app);
+    let cx = &mut session_focus_test_window(cx, &app);
     for (saved_password, remember) in [(false, false), (false, true), (true, false), (true, true)] {
         let context = Arc::new(RuntimeAuthenticationContext::new(
             Some(snapshot.clone()),
@@ -449,7 +450,7 @@ fn credential_save_failure_keeps_the_session_and_reports_a_warning(cx: &mut gpui
             cx,
         );
     });
-    let warning = rust_i18n::t!("sshAuth.saveFailed").to_string();
+    let warning = nyaterm_i18n::t!("sshAuth.saveFailed").to_string();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         cx.run_until_parked();

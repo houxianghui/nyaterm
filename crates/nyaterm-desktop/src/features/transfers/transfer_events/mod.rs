@@ -22,7 +22,7 @@ use crate::models::{
 };
 use gpui::{Context, Window};
 use nyaterm_files::sftp::{RemoteFilePath, SFTP_TRANSFER_CANCELLED};
-use rust_i18n::t;
+use nyaterm_i18n::t;
 use std::collections::HashMap;
 
 impl NyaTermApp {
@@ -408,6 +408,7 @@ impl NyaTermApp {
                 TransferJobKind::Upload { .. }
                     | TransferJobKind::Download { .. }
                     | TransferJobKind::DragExport { .. }
+                    | TransferJobKind::OpenExternal { .. }
             )
             && error != SFTP_TRANSFER_CANCELLED
         {
@@ -461,7 +462,8 @@ impl NyaTermApp {
             TransferJobEvent::ExternalWorkspacePrepared { .. }
             | TransferJobEvent::ExternalModified { .. }
             | TransferJobEvent::Finished(Ok(
-                TransferJobOutput::ExternalOpened { .. }
+                TransferJobOutput::SystemOpened { .. }
+                | TransferJobOutput::ExternalOpened { .. }
                 | TransferJobOutput::ExternalConflict { .. },
             )) => self.apply_transfer_external_edit_event(
                 event.event,
@@ -701,10 +703,13 @@ impl NyaTermApp {
                 self.mark_session_disconnected(session_id, cx);
             }
             if editor_event {
-                cx.notify();
+                effects.notify_app = true;
             }
             self.continue_workspace_tabs_close(cx);
             self.release_unreferenced_editor_sessions(cx);
+        }
+        if effects.notify_app {
+            cx.notify();
         }
         effects.dirty
     }

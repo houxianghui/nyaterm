@@ -1,19 +1,20 @@
 use gpui::{Context, Div, InteractiveElement, Stateful, Window};
 
 use crate::features::NyaTermApp;
-use crate::models::{NavItem, StartupCommandAction};
+use crate::models::{StartupCommandAction, WorkspaceTabId};
 use crate::shortcuts::{
-    CloseTab, CommandShortcutTarget, CopySelectedConnections, DownloadFiles, DuplicateSession,
-    DuplicateSessionWithCommand, LockScreen, ManageSyncGroups, MultiplexSsh,
-    MultiplexSshWithCommand, NewLocalTerminal, NewSession, NextTab, NextTerminalGroup, OpenChat,
-    OpenLayoutMenu, OpenNewSessionMenu, OpenSettings, PreviousTab, PreviousTerminalGroup,
-    QuickSwitch, RenameFile, ResetZoom, SetCompactLayout, SetStandardLayout, ShortcutId,
-    ShortcutInvocation, ShowAllCommands, ShowCommandSuggestions, SwitchToTab, TemporarySshLink,
-    TerminalClear, TerminalClearAll, TerminalCommandNext, TerminalCommandPrevious,
-    TerminalCommandSelect, TerminalCopy, TerminalCopyOrInterrupt, TerminalFind, TerminalLocalMode,
-    TerminalPaste, TerminalPasteSelected, TerminalSelectAll, ToggleLeftSidebar,
-    ToggleNativeFullscreen, TogglePaneFocus, ToggleRdpFullscreen, ToggleRecording,
-    ToggleRightSidebar, ToggleWorkspaceFocus, UploadFile, ZoomIn, ZoomOut,
+    BrowserFillCredentials, CloseTab, CommandShortcutTarget, CopySelectedConnections,
+    DownloadFiles, DuplicateSession, DuplicateSessionWithCommand, FocusTerminalCommandNotes,
+    LockScreen, ManageSyncGroups, MultiplexSsh, MultiplexSshWithCommand, NewLocalTerminal,
+    NewSession, NextTab, NextTerminalGroup, OpenAssets, OpenChat, OpenLayoutMenu, OpenMonitoring,
+    OpenNewSessionMenu, OpenSettings, PreviousTab, PreviousTerminalGroup, QuickSwitch, RenameFile,
+    ResetZoom, SetCompactLayout, SetStandardLayout, ShortcutId, ShortcutInvocation,
+    ShowAllCommands, ShowCommandSuggestions, SwitchToTab, TemporarySshLink, TerminalClear,
+    TerminalClearAll, TerminalCommandNext, TerminalCommandPrevious, TerminalCommandSelect,
+    TerminalCopy, TerminalCopyOrInterrupt, TerminalFind, TerminalLocalMode, TerminalPaste,
+    TerminalPasteSelected, TerminalSelectAll, ToggleLeftSidebar, ToggleNativeFullscreen,
+    TogglePaneFocus, ToggleRdpFullscreen, ToggleRecording, ToggleRightSidebar,
+    ToggleWorkspaceFocus, UploadFile, ZoomIn, ZoomOut,
 };
 use nyaterm_core::models::workspace_layout::BaseLayoutMode;
 
@@ -30,6 +31,7 @@ fn shortcut_interceptor_dispatches(id: ShortcutId) -> bool {
             | ShortcutId::TerminalCommandPrevious
             | ShortcutId::TerminalCommandNext
             | ShortcutId::TerminalCommandSelect
+            | ShortcutId::FocusTerminalCommandNotes
             | ShortcutId::ToggleWorkspaceFocus
     )
 }
@@ -55,11 +57,23 @@ impl NyaTermApp {
                         this.record_quick_command_shortcut(&event.keystroke, window, cx);
                         return true;
                     }
+                    if this.settings.has_settings_draft()
+                        && this.shell.settings_active_tab() == crate::models::SettingsTab::General
+                        && this.settings_panel.read(cx).quake_focus.is_focused(window)
+                    {
+                        this.record_quake_hotkey(&event.keystroke, window, cx);
+                        return true;
+                    }
                     if this.settings.keybinding_recording().is_some() {
                         if !this.settings.keybinding_focus().is_focused(window) {
                             return false;
                         }
                         this.record_keybinding_keystroke(&event.keystroke, cx);
+                        return true;
+                    }
+                    if this.terminal.command_note_navigation_active()
+                        && this.handle_terminal_command_note_keystroke(&event.keystroke, cx)
+                    {
                         return true;
                     }
                     // Interceptors run before the keymap's text-input preference.
@@ -207,6 +221,12 @@ impl NyaTermApp {
                 nyaterm_terminal::command_navigation::CommandNavigationAction::Select,
                 cx,
             ),
+            ShortcutId::FocusTerminalCommandNotes => {
+                self.focus_terminal_command_notes(window, cx);
+            }
+            ShortcutId::ToggleTerminalCommandNotesPanel => {
+                self.toggle_terminal_command_notes_panel(window, cx);
+            }
             ShortcutId::TerminalSelectAll => {
                 self.execute_title_menu_command(&TitleMenuCommand::TerminalSelectAll, window, cx)
             }
@@ -334,14 +354,17 @@ impl NyaTermApp {
             ShortcutId::ResetZoom => {
                 self.execute_title_menu_command(&TitleMenuCommand::ResetZoom, window, cx)
             }
+            ShortcutId::OpenAssets => {
+                self.execute_title_menu_command(&TitleMenuCommand::OpenAssets, window, cx)
+            }
+            ShortcutId::OpenMonitoring => {
+                self.execute_title_menu_command(&TitleMenuCommand::OpenMonitoring, window, cx)
+            }
             ShortcutId::OpenSettings => {
                 self.execute_title_menu_command(&TitleMenuCommand::OpenSettings, window, cx)
             }
             ShortcutId::OpenChat => {
-                self.ensure_panel_open(NavItem::AiAssistant, cx);
-                window.focus(self.ai.chat_focus(), cx);
-                self.shell.set_status("AI panel focused".to_string());
-                cx.notify();
+                self.toggle_ai_panel(window, cx);
             }
             ShortcutId::ShowAllCommands => {
                 self.toggle_quick_commands_panel(window, cx);
@@ -357,6 +380,18 @@ impl NyaTermApp {
             ShortcutId::UploadFile => self.upload_transfer_browser_files_shortcut(cx),
             ShortcutId::DownloadFiles => self.download_transfer_browser_files_shortcut(window, cx),
             ShortcutId::CopySelectedConnections => self.copy_selected_connections(cx),
+            ShortcutId::BrowserFillCredentials => {
+                // The chord exists for the page, so it does nothing anywhere
+                // else instead of falling through to another action.
+                if let Some(id) = self
+                    .active_workspace_tab()
+                    .as_deref()
+                    .and_then(WorkspaceTabId::browser_id)
+                    .map(str::to_string)
+                {
+                    self.fill_browser_credentials(&id, cx);
+                }
+            }
             ShortcutId::LockScreen => self.lock_app(window, cx),
         }
         true
@@ -425,6 +460,10 @@ impl NyaTermApp {
                 TerminalCommandSelect,
                 TerminalCommandSelect
             ))
+            .on_action(direct_handler!(
+                FocusTerminalCommandNotes,
+                FocusTerminalCommandNotes
+            ))
             .on_action(direct_handler!(TerminalSelectAll, TerminalSelectAll))
             .on_action(direct_handler!(TerminalLocalMode, TerminalLocalMode))
             .on_action(direct_handler!(ManageSyncGroups, ManageSyncGroups))
@@ -482,6 +521,8 @@ impl NyaTermApp {
             .on_action(direct_handler!(ZoomIn, ZoomIn))
             .on_action(direct_handler!(ZoomOut, ZoomOut))
             .on_action(direct_handler!(ResetZoom, ResetZoom))
+            .on_action(direct_handler!(OpenAssets, OpenAssets))
+            .on_action(direct_handler!(OpenMonitoring, OpenMonitoring))
             .on_action(direct_handler!(OpenSettings, OpenSettings))
             .on_action(direct_handler!(OpenChat, OpenChat))
             .on_action(direct_handler!(ShowAllCommands, ShowAllCommands))
@@ -491,6 +532,10 @@ impl NyaTermApp {
             .on_action(direct_handler!(
                 CopySelectedConnections,
                 CopySelectedConnections
+            ))
+            .on_action(direct_handler!(
+                BrowserFillCredentials,
+                BrowserFillCredentials
             ))
             .on_action(direct_handler!(LockScreen, LockScreen))
     }

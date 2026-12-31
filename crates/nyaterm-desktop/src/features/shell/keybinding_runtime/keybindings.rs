@@ -7,7 +7,7 @@ use crate::features::settings::KeybindingRecordingMode;
 use crate::shortcuts::{
     ShortcutBinding, ShortcutId, conflicting_shortcut, keystroke_to_hotkey_string,
 };
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 impl NyaTermApp {
     /// First display chord for empty-workspace / UI labels (Tauri-style chips).
@@ -297,7 +297,7 @@ mod tests {
         let fired = Rc::new(Cell::new(0usize));
         let host_fired = fired.clone();
         let host_app = app.clone();
-        let (_, cx) = cx.add_window_view(move |window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(move |window, cx| {
             let host = cx.new(|_| RecorderHost {
                 app: host_app,
                 fired: host_fired,
@@ -562,7 +562,7 @@ mod tests {
         let reached_input = Rc::new(Cell::new(0usize));
         let host_reached = reached_input.clone();
         let host_app = app.clone();
-        let (_, cx) = cx.add_window_view(move |window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(move |window, cx| {
             let host = cx.new(|_| PassthroughHost {
                 app: host_app,
                 reached_input: host_reached,

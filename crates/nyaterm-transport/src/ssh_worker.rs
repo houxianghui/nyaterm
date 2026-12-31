@@ -213,6 +213,16 @@ pub(crate) fn run_ssh_worker(
                     {
                         return;
                     }
+                    // A file-only session never opens a shell, so nothing else
+                    // would report that the file subsystem is up. The desktop
+                    // uses this event to open the file manager against a ready
+                    // backend instead of racing it.
+                    event_queue
+                        .push_async(SessionEvent::SshRuntimeModeConfirmed {
+                            session_id: session_id.clone(),
+                            mode: SshRuntimeMode::Sftp,
+                        })
+                        .await;
                     run_sftp_only_session(
                         &session_id,
                         command_rx,
@@ -290,6 +300,12 @@ pub(crate) fn run_ssh_worker(
                     {
                         return;
                     }
+                    event_queue
+                        .push_async(SessionEvent::SshRuntimeModeConfirmed {
+                            session_id: session_id.clone(),
+                            mode: SshRuntimeMode::Sftp,
+                        })
+                        .await;
                     run_sftp_only_session(
                         &session_id,
                         command_rx,
@@ -487,10 +503,20 @@ pub(crate) async fn run_sftp_only_session(
                 if command.is_none() || matches!(command, Some(SshCommand::Close)) { break; }
             },
             _ = tokio::time::sleep(Duration::from_millis(250)) => {
-                if let Some(handle) = multiplex
-                    && (handle.is_closed() || handle.inner.target.lock().await.is_closed()) {
-                    events.push(SessionEvent::Exited { session_id: session_id.to_owned(), reason: "SSH connection closed".into() });
-                    break;
+                if let Some(handle) = multiplex {
+                    let handle_closed = handle.is_closed();
+                    let target_closed = handle.inner.target.lock().await.is_closed();
+                    if handle_closed || target_closed {
+                        tracing::warn!(
+                            stage = "sftp_only_session_end",
+                            session_id,
+                            handle_closed,
+                            target_closed,
+                            "SFTP-only session lost its SSH connection"
+                        );
+                        events.push(SessionEvent::Exited { session_id: session_id.to_owned(), reason: "SSH connection closed".into() });
+                        break;
+                    }
                 }
             }
         }
@@ -610,6 +636,10 @@ pub(crate) async fn run_open_ssh_shell_session(
     tokio::pin!(post_login_timer);
     let mut post_login_armed = false;
 
+    // Reuse one cancellation registration across all SSH events.
+    let cancellation = attempt.cancelled();
+    tokio::pin!(cancellation);
+
     loop {
         if shell_integration.is_normal()
             && pending_send.is_none()
@@ -644,7 +674,7 @@ pub(crate) async fn run_open_ssh_shell_session(
             _ = async { pending_output.as_mut().expect("guarded output").await }, if pending_output.is_some() => {
                 pending_output = None;
             }
-            _ = async { while !attempt.is_cancelled() { tokio::time::sleep(Duration::from_millis(25)).await; } } => break,
+            _ = &mut cancellation => break,
             _ = &mut post_login_timer, if post_login_armed && pending_send.is_none() => {
                 post_login_armed = false;
                 let bytes = post_login.take_bytes();

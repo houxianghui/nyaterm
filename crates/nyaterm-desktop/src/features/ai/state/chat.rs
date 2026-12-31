@@ -11,8 +11,10 @@ use std::sync::atomic::AtomicBool;
 
 /// Composer, in-flight request and the visible transcript.
 pub(super) struct AiChatState {
+    pub(super) codex_choices: HashMap<String, nyaterm_core::ai::external_agents::CodexSelection>,
     pub(super) references: super::references::References,
     pub(super) attachments: attachments::AttachmentState,
+    pub(super) acp_questions: Vec<super::acp::PendingQuestions>,
     pub(super) acp_approvals: Vec<nyaterm_agent_client::acp::permissions::AgentPermissionRequest>,
     pub(super) native_task: Option<crate::ai_runtime::AiTask>,
     pub(super) response_metadata: HashMap<String, nyaterm_core::ai::completion::AiResponseMetadata>,
@@ -28,6 +30,7 @@ pub(super) struct AiChatState {
     pub(super) run_mode: AiMode,
     pub(super) agent_kind: AiAgentKind,
     pub(super) prompt_draft: String,
+    pub(super) handoff_target: Option<(String, u64)>,
     pub(super) target_session_ids: Vec<String>,
     pub(super) mention_open: bool,
     pub(super) mention_query: String,
@@ -61,7 +64,9 @@ impl AiChatState {
         Self {
             tx,
             rx: None,
+            codex_choices: HashMap::new(),
             acp_approvals: Vec::new(),
+            acp_questions: Vec::new(),
             native_task: None,
             response_metadata: HashMap::new(),
             provider_session: None,
@@ -74,6 +79,7 @@ impl AiChatState {
             references: Default::default(),
             attachments: Default::default(),
             prompt_draft: String::new(),
+            handoff_target: None,
             target_session_ids: Vec::new(),
             mention_open: false,
             mention_query: String::new(),
@@ -279,9 +285,20 @@ impl AiFeatureState {
         };
         self.settings.config.default_mode = mode.clone();
         self.settings.config.default_agent_kind = kind.clone();
+        self.close_execution_menu();
         self.chat.run_mode = mode;
         self.chat.agent_kind = kind;
         true
+    }
+
+    pub(in crate::features) fn prepare_handoff(&mut self, target: (String, u64)) {
+        self.chat.run_mode = AiMode::Agent;
+        self.chat.agent_kind = AiAgentKind::Nyaterm;
+        self.chat.handoff_target = Some(target);
+    }
+
+    pub(in crate::features) fn handoff_target(&self) -> Option<&(String, u64)> {
+        self.chat.handoff_target.as_ref()
     }
 
     pub(in crate::features) fn chat_prompt_draft(&self) -> &str {
@@ -381,6 +398,9 @@ impl AiFeatureState {
     }
 
     pub(in crate::features) fn set_chat_prompt_draft(&mut self, text: String) {
+        if text.trim().is_empty() {
+            self.chat.handoff_target = None;
+        }
         self.chat.prompt_draft = text;
         self.chat.sync_mention_from_prompt();
     }

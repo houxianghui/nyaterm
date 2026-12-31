@@ -49,6 +49,10 @@ impl DesktopController {
         if self.screen_locked == locked {
             return;
         }
+        #[cfg(target_os = "linux")]
+        {
+            self.quake.withdrawal = None;
+        }
         self.screen_locked = locked;
         self.request_tray_refresh(cx);
         self.idle_lock.reason = reason;
@@ -83,7 +87,10 @@ impl DesktopController {
                 self.focus_lock_window(cx);
             }
         } else {
+            self.hide_quake_lock_host(cx);
             self.privacy_lock.release(cx);
+            self.restore_if_quake_disabled(cx);
+            self.restore_tray_hidden_after_unlock(cx);
         }
     }
 
@@ -352,7 +359,7 @@ impl DesktopController {
         });
     }
 
-    pub(super) fn activate_and_deliver(
+    pub(super) fn deliver_startup_activation(
         &mut self,
         workspace_id: Option<WorkspaceId>,
         request: ParsedActivationRequest,
@@ -375,17 +382,39 @@ impl DesktopController {
         {
             return false;
         }
-        // Routing an activation into a locked process must not reveal the window
-        // the privacy lock took off screen.
-        let target = self.privacy_lock.lock_window().unwrap_or(entry.handle);
-        let _ = target.update(cx, |_, window, cx| show_window(window, cx));
         self.most_recent_workspace_id = Some(workspace_id);
         self.request_tray_refresh(cx);
         true
     }
 
+    pub(super) fn activate_and_deliver(
+        &mut self,
+        workspace_id: Option<WorkspaceId>,
+        request: ParsedActivationRequest,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(workspace_id) = workspace_id else {
+            return false;
+        };
+        if !self.deliver_startup_activation(Some(workspace_id), request, cx) {
+            return false;
+        }
+        let Some(entry) = self.windows.get(&workspace_id) else {
+            return false;
+        };
+        // Routing an activation into a locked process must not reveal the window
+        // the privacy lock took off screen.
+        let target = self.privacy_lock.lock_window().unwrap_or(entry.handle);
+        let _ = target.update(cx, |_, window, cx| show_window(window, cx));
+        true
+    }
+
     pub fn mark_active(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
         if self.windows.contains_key(&workspace_id) {
+            if !self.screen_locked {
+                self.quake.hidden.remove(&workspace_id);
+                self.tray_hidden_workspaces.remove(&workspace_id);
+            }
             self.most_recent_workspace_id = Some(workspace_id);
             self.request_tray_refresh(cx);
             self.device_windows.most_recent_workspace_id = Some(workspace_id);
@@ -532,6 +561,7 @@ impl DesktopController {
         if self.settings_owner == Some(workspace_id) {
             self.settings_owner = None;
             self.request_idle_lock_refresh(cx);
+            self.request_page_scroll_refresh(cx);
             crate::window_chrome::request_window_decoration_refresh(cx);
         }
     }
@@ -562,6 +592,7 @@ impl DesktopController {
     pub fn cancel_process_quit(&mut self, cx: &mut Context<Self>) {
         self.restart.cancel();
         self.process_quitting = false;
+        self.restore_shutdown_windows(cx);
         #[cfg(windows)]
         self.system_shutdown.publish(false, cx);
         self.request_idle_lock_refresh(cx);

@@ -2,59 +2,7 @@ use gpui::Pixels;
 use nyaterm_core::quick_command_script::variables::QuickCommandVariableDef;
 use nyaterm_core::{AiAction, AiContext, QuickCommand, QuickCommandCategory};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeaderStatusMode {
-    Session,
-    Resources,
-    Host,
-    Gpu,
-    Npu,
-    DateTime,
-}
-
-impl HeaderStatusMode {
-    pub(crate) const ALL: [Self; 6] = [
-        Self::Session,
-        Self::Resources,
-        Self::Host,
-        Self::DateTime,
-        Self::Gpu,
-        Self::Npu,
-    ];
-
-    pub(crate) fn from_setting(value: &str) -> Self {
-        match value.trim() {
-            "resources" => Self::Resources,
-            "host" => Self::Host,
-            "gpu" => Self::Gpu,
-            "npu" => Self::Npu,
-            "datetime" => Self::DateTime,
-            _ => Self::Session,
-        }
-    }
-
-    pub(crate) const fn persistence_id(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Resources => "resources",
-            Self::Host => "host",
-            Self::Gpu => "gpu",
-            Self::Npu => "npu",
-            Self::DateTime => "datetime",
-        }
-    }
-
-    pub(crate) const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::Session => "headerStatus.session",
-            Self::Resources => "headerStatus.resources",
-            Self::Host => "headerStatus.host",
-            Self::Gpu => "headerStatus.gpu",
-            Self::Npu => "headerStatus.npu",
-            Self::DateTime => "headerStatus.datetime",
-        }
-    }
-}
+pub(crate) use nyaterm_workspace_gpui::header::HeaderStatusMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HeaderStatusState {
@@ -86,46 +34,8 @@ pub(crate) enum BottomPanelMode {
     Hidden,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuickCommandSortMode {
-    Usage,
-    Name,
-    Created,
-    Custom,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuickCommandViewMode {
-    List,
-    Compact,
-    Tile,
-    CommandBar,
-    Sidebar,
-}
-
-impl QuickCommandViewMode {
-    pub(crate) const fn is_bottom_panel(self) -> bool {
-        matches!(self, Self::List | Self::Compact | Self::Tile)
-    }
-
-    pub(crate) const fn is_command_bar(self) -> bool {
-        matches!(self, Self::CommandBar)
-    }
-
-    pub(crate) const fn is_sidebar(self) -> bool {
-        matches!(self, Self::Sidebar)
-    }
-
-    pub(crate) const fn icon_path(self) -> &'static str {
-        match self {
-            Self::List => "icons/view-list.svg",
-            Self::Compact => "icons/view-compact.svg",
-            Self::Tile => "icons/view-grid.svg",
-            Self::CommandBar => "icons/menu/horizontal.svg",
-            Self::Sidebar => "icons/menu/sidebar.svg",
-        }
-    }
-}
+pub(crate) use nyaterm_commands_gpui::view::QuickCommandViewMode;
+pub(crate) use nyaterm_core::quick_command_list::QuickCommandSortMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuickCommandEditorField {

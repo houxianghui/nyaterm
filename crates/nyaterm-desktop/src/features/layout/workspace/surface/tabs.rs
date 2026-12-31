@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -33,15 +33,11 @@ use super::super::super::view_helpers::session_kind_icon_path;
 /// shorter than the strip leaves the vertical breathing room the capsule
 /// perimeter needs; the drag/hover card still anchors to the strip row.
 const SESSION_TAB_HEIGHT: f32 = 28.;
-const SESSION_TAB_MIN_WIDTH: f32 = 118.;
-const SESSION_TAB_MAX_WIDTH: f32 = 236.;
 /// Horizontal inset of the strip's trailing actions from the workspace edge.
 const SESSION_ACTION_EDGE_INSET: f32 = 4.;
 /// Square hover target of the strip's trailing menu buttons. Smaller than the
 /// cell so the highlight floats inside the strip instead of touching the edge.
 const SESSION_TAB_ACTION_GLYPH_CELL: f32 = 28.;
-const SESSION_TAB_END_DROP_TARGET_MIN_WIDTH: f32 = 28.;
-const TAB_STRIP_OVERFLOW_TOLERANCE: f32 = 2.;
 /// Ellipsis budget for a tab title, measured in display columns (not bytes) so
 /// CJK titles and ASCII paths truncate at the same visual width.
 const TAB_TITLE_MAX_WIDTH: usize = 28;
@@ -67,36 +63,6 @@ fn truncate_tab_title(name: &str) -> String {
         })
         .unwrap_or(trimmed.len());
     format!("{}...", &trimmed[..boundary])
-}
-
-fn tab_drop_insert_after(source_index: usize, target_index: usize) -> Option<bool> {
-    match target_index.cmp(&source_index) {
-        std::cmp::Ordering::Less => Some(false),
-        std::cmp::Ordering::Equal => None,
-        std::cmp::Ordering::Greater => Some(true),
-    }
-}
-
-fn tab_scroll_x(current_x: f32, max_x: f32, delta_x: f32, delta_y: f32) -> f32 {
-    let dominant = if delta_x.abs() > delta_y.abs() {
-        delta_x
-    } else {
-        delta_y
-    };
-    (current_x + dominant).clamp(-max_x.max(0.), 0.)
-}
-
-fn tab_strip_overflows(
-    max_offset: f32,
-    actions_width: f32,
-    end_drop_target_is_rendered: bool,
-) -> bool {
-    let end_drop_target_width = if end_drop_target_is_rendered {
-        SESSION_TAB_END_DROP_TARGET_MIN_WIDTH
-    } else {
-        0.
-    };
-    max_offset > actions_width + end_drop_target_width + TAB_STRIP_OVERFLOW_TOLERANCE
 }
 
 fn session_tab_accent(
@@ -136,6 +102,10 @@ fn session_tab_title_color(
     }
 }
 
+use nyaterm_workspace_gpui::tabs::{
+    SESSION_TAB_END_DROP_TARGET_MIN_WIDTH, SESSION_TAB_MAX_WIDTH, SESSION_TAB_MIN_WIDTH,
+    tab_drop_insert_after, tab_scroll_x, tab_strip_overflows_with_actions_width,
+};
 /// A view boundary keeps animation frames inside the strip. The application
 /// remains the owner of sessions; this view only adapts its presentation.
 struct SessionTabStrip {
@@ -701,6 +671,7 @@ impl NyaTermApp {
         let drag_source_app = cx.entity().downgrade();
         let hover_card = self.session_tab_hover_card(&session.id, palette);
         let hover_card_id = format!("session-tab-hover-card-{session_id}");
+
         let tab = div()
             .id(SharedString::from(format!("session-tab-{session_id}")))
             .debug_selector(|| format!("session-tab-{session_id}"))
@@ -944,7 +915,8 @@ impl NyaTermApp {
                         cx,
                     );
                 }),
-            )
+            );
+        let tab = tab
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.handle_session_tab_click(session_id.clone(), event, window, cx);
             }))
@@ -1107,6 +1079,7 @@ impl NyaTermApp {
             .on_scroll(cx.listener(move |_, event: &ScrollEvent, _, cx| {
                 let (delta_x, delta_y) = match event.delta {
                     ScrollDelta::Lines(delta) => (delta.x * 36., delta.y * 36.),
+                    ScrollDelta::Pages(delta) => (delta.x * 36., delta.y * 36.),
                     ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
                 };
                 let max_x = f32::from(tab_scroll_for_wheel.max_offset().x).max(0.);
@@ -1156,6 +1129,9 @@ impl NyaTermApp {
                 }
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Assets) => {
                     self.assets_strip_tab(index, index + 1, group_active.as_deref(), cx)
+                }
+                SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Monitoring) => {
+                    self.monitoring_strip_tab(index, index + 1, group_active.as_deref(), cx)
                 }
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Session(id)) => {
                     let Some(session) = self.session.session_info(&id) else {
@@ -1454,7 +1430,7 @@ impl NyaTermApp {
                 // assuming which controls it holds, so the overflow threshold
                 // tracks the real neighbour width.
                 let actions_width = f32::from(actions_for_layout.get().size.width);
-                let has_overflow = tab_strip_overflows(
+                let has_overflow = tab_strip_overflows_with_actions_width(
                     f32::from(tab_scroll_for_layout.max_offset().x),
                     actions_width,
                     session_count > 1,
@@ -1515,10 +1491,7 @@ impl NyaTermApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        session_tab_accent, session_tab_title_color, tab_drop_insert_after, tab_scroll_x,
-        tab_strip_overflows,
-    };
+    use super::{session_tab_accent, session_tab_title_color};
 
     #[test]
     fn tab_accent_prioritises_disconnect_over_unread_and_active() {
@@ -1605,7 +1578,7 @@ mod tests {
                 cx,
             );
         });
-        let (_, vcx) = cx.add_window_view(|_, cx| {
+        let (_, ref mut vcx) = cx.add_window_view(|_, cx| {
             cx.observe(&app, |_, _, cx| cx.notify()).detach();
             Host(app.clone())
         });
@@ -1759,38 +1732,5 @@ mod tests {
             _ = window.draw(cx);
         });
         assert!(vcx.debug_bounds("session-tab-sync-receive").is_none());
-    }
-
-    #[test]
-    fn tab_drop_uses_source_and_target_order_for_insertion_side() {
-        assert_eq!(tab_drop_insert_after(2, 1), Some(false));
-        assert_eq!(tab_drop_insert_after(1, 1), None);
-        assert_eq!(tab_drop_insert_after(1, 2), Some(true));
-    }
-
-    #[test]
-    fn tab_wheel_uses_dominant_axis_and_clamps_range() {
-        assert_eq!(tab_scroll_x(-40., 120., 2., -30.), -70.);
-        assert_eq!(tab_scroll_x(-40., 120., -50., 2.), -90.);
-        assert_eq!(tab_scroll_x(-110., 120., 0., -40.), -120.);
-        assert_eq!(tab_scroll_x(-10., 120., 0., 40.), 0.);
-        assert_eq!(tab_scroll_x(-10., 0., 0., -40.), 0.);
-    }
-
-    #[test]
-    fn overflow_detection_ignores_tolerance_and_measured_action_width() {
-        assert!(!tab_strip_overflows(2., 0., false));
-        assert!(tab_strip_overflows(2.1, 0., false));
-
-        assert!(!tab_strip_overflows(38., 36., false));
-        assert!(tab_strip_overflows(38.1, 36., false));
-
-        // The inset, single-divider actions cell measures narrower than the
-        // old 36px per-button assumption, so the same strip overflows sooner.
-        assert!(!tab_strip_overflows(30., 28., false));
-        assert!(tab_strip_overflows(30.1, 28., false));
-
-        assert!(!tab_strip_overflows(66., 36., true));
-        assert!(tab_strip_overflows(66.1, 36., true));
     }
 }

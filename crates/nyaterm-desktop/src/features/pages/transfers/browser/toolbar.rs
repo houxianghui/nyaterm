@@ -6,11 +6,14 @@ use super::helpers::{
 use crate::features::NyaTermApp;
 use crate::models::TransferPathPromptKind;
 use crate::shortcuts::format_label_with_shortcut;
-use gpui::{Context, IntoElement, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, IntoElement, KeyDownEvent, SharedString, Window, div, prelude::*, px, rgb,
+    svg,
+};
 use nyaterm_core::TransferBrowserViewMode;
 use nyaterm_core::models::settings::action_layout::ActionSurface;
-use nyaterm_ui::{NyaDropdownMenu, NyaMenuItem};
-use rust_i18n::t;
+use nyaterm_i18n::t;
+use nyaterm_ui::{NyaDropdownMenu, NyaMenuItem, NyaSearchInput};
 use std::collections::HashSet;
 
 /// An open menu must not operate on a newly selected session, directory or file.
@@ -25,155 +28,19 @@ pub(in crate::features) struct ToolbarTarget {
     pub view_mode: TransferBrowserViewMode,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    NewFile,
-    NewFolder,
-    Upload,
-    Download,
-    Delete,
-    GoUp,
-    Refresh,
-    Reveal,
-    View,
-    Search,
-    HiddenFiles,
-}
-impl Action {
-    fn from_id(id: &str) -> Option<Self> {
-        Some(match id {
-            "new_file" => Self::NewFile,
-            "new_folder" => Self::NewFolder,
-            "upload" => Self::Upload,
-            "download" => Self::Download,
-            "delete" => Self::Delete,
-            "go_up" => Self::GoUp,
-            "refresh" => Self::Refresh,
-            "reveal" => Self::Reveal,
-            "view" => Self::View,
-            "search" => Self::Search,
-            "hidden_files" => Self::HiddenFiles,
-            _ => return None,
-        })
-    }
-    fn applicable(self, local: bool, tree: bool) -> bool {
-        match self {
-            Self::Upload | Self::Download => !local,
-            Self::GoUp | Self::Search => !tree,
-            Self::Reveal => tree,
-            _ => true,
-        }
-    }
-    fn presentation(
-        self,
-        browser: &TransferBrowserPresentation,
-        selected: bool,
-    ) -> (&'static str, &'static str, String, bool, Option<bool>) {
-        let tree = browser.view_mode == TransferBrowserViewMode::Tree;
-        match self {
-            Self::NewFile => (
-                "new-file",
-                "icons/fe/new-file.svg",
-                t!("fileExplorer.newFile").into(),
-                true,
-                None,
-            ),
-            Self::NewFolder => (
-                "new-folder",
-                "icons/fe/new-folder.svg",
-                t!("fileExplorer.newFolder").into(),
-                true,
-                None,
-            ),
-            Self::Upload => (
-                "upload",
-                "icons/fe/upload.svg",
-                format_label_with_shortcut(&t!("fileExplorer.upload"), &browser.upload_shortcut),
-                true,
-                None,
-            ),
-            Self::Download => (
-                "download-selected",
-                "icons/fe/download.svg",
-                format_label_with_shortcut(
-                    &t!("fileExplorer.downloadSelected"),
-                    &browser.download_shortcut,
-                ),
-                selected,
-                None,
-            ),
-            Self::Delete => (
-                "delete-selected",
-                "icons/fe/delete.svg",
-                t!("fileExplorer.delete").into(),
-                selected,
-                None,
-            ),
-            Self::GoUp => (
-                "go-up",
-                "icons/fe/up.svg",
-                t!("fileExplorer.goUp").into(),
-                true,
-                None,
-            ),
-            Self::Refresh => (
-                "refresh",
-                "icons/fe/refresh.svg",
-                t!("fileExplorer.refresh").into(),
-                true,
-                None,
-            ),
-            Self::Reveal => (
-                "reveal-tree-path",
-                "icons/fe/locate.svg",
-                t!("fileExplorer.revealCurrentPath").into(),
-                true,
-                None,
-            ),
-            Self::View => (
-                "toggle-view-mode",
-                if tree {
-                    "icons/view-list.svg"
-                } else {
-                    "icons/view-tree.svg"
-                },
-                t!(if tree {
-                    "fileExplorer.switchToListView"
-                } else {
-                    "fileExplorer.switchToTreeView"
-                })
-                .into(),
-                true,
-                None,
-            ),
-            Self::Search => (
-                "expand-search",
-                "icons/fe/search.svg",
-                t!("fileExplorer.search").into(),
-                true,
-                Some(browser.search_expanded || !browser.search.is_empty()),
-            ),
-            Self::HiddenFiles => (
-                "toggle-hidden-files",
-                "icons/eye.svg",
-                t!(if browser.show_hidden_files {
-                    "fileExplorer.hideHiddenFiles"
-                } else {
-                    "fileExplorer.showHiddenFiles"
-                })
-                .into(),
-                true,
-                Some(browser.show_hidden_files),
-            ),
-        }
+use nyaterm_file_browser_gpui::transfer_view::toolbar::{
+    Action, ToolbarState, action_id_suffix, capacity, transfer_header_capacity,
+};
+fn toolbar_state(browser: &TransferBrowserPresentation) -> ToolbarState<'_> {
+    ToolbarState {
+        view_mode: browser.view_mode,
+        search_active: browser.search_expanded || !browser.search.is_empty(),
+        show_hidden_files: browser.show_hidden_files,
+        upload_shortcut: &browser.upload_shortcut,
+        download_shortcut: &browser.download_shortcut,
+        shortcut_label: format_label_with_shortcut,
     }
 }
-
-fn capacity(width: f32) -> usize {
-    // 8px horizontal padding, 28px reserved for More; each button is 26px + 2px gap.
-    ((width - 36.).max(0.) / 28.).floor() as usize
-}
-
 pub(super) fn toolbar(
     panel: &TransferPanel,
     selected: bool,
@@ -188,7 +55,8 @@ pub(super) fn toolbar(
         .iter()
         .copied()
         .filter(|id| {
-            Action::from_id(id).is_some_and(|action| action.applicable(browser.local_backend, tree))
+            Action::from_id(id)
+                .is_some_and(|action| action.applicable(browser.ordinary_transfer, tree))
         })
         .collect();
     let (pinned, overflow) = browser
@@ -202,7 +70,8 @@ pub(super) fn toolbar(
         .gap(px(2.));
     for id in pinned {
         let action = Action::from_id(id).expect("catalog action");
-        let (suffix, icon, label, enabled, active) = action.presentation(browser, selected);
+        let (suffix, icon, label, enabled, active) =
+            action.presentation(toolbar_state(browser), selected);
         let button_id = format!("transfer-browser-{suffix}");
         if action == Action::Upload {
             bar = bar.child(compact_transfer_upload_menu_button(palette, label, cx));
@@ -253,7 +122,7 @@ fn upload_items(panel: &TransferPanel, cx: &mut Context<TransferPanel>) -> Vec<N
     let Some(snapshot) = panel.snapshot() else {
         return Vec::new();
     };
-    if snapshot.browser.local_backend {
+    if !snapshot.browser.ordinary_transfer {
         return Vec::new();
     }
     let target = snapshot.browser.toolbar_target.clone();
@@ -313,10 +182,11 @@ fn overflow_items(
     };
     let mut items = Vec::new();
     for &action in overflow {
-        if !action.applicable(browser.local_backend, tree) {
+        if !action.applicable(browser.ordinary_transfer, tree) {
             continue;
         }
-        let (_, icon, label, enabled, active) = action.presentation(browser, selected);
+        let (_, icon, label, enabled, active) =
+            action.presentation(toolbar_state(browser), selected);
         if action == Action::Upload {
             items.push(NyaMenuItem::submenu(label, upload_items(panel, cx)).icon(icon));
         } else {
@@ -350,6 +220,203 @@ fn overflow_items(
 }
 
 impl NyaTermApp {
+    pub(in crate::features) fn transfer_browser_header_search_active(
+        &self,
+        cx: &gpui::App,
+    ) -> bool {
+        let Some(snapshot) = self.transfer_panel.read(cx).snapshot() else {
+            return false;
+        };
+        let browser = &snapshot.browser;
+        browser
+            .toolbar_layout
+            .header_ordered(ActionSurface::FileBrowserToolbar.catalog())
+            .contains(&"search")
+            && (browser.search_expanded || !browser.search.is_empty())
+            && browser.search_field.is_some()
+    }
+
+    pub(in crate::features) fn transfer_browser_header_actions(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let panel = self.transfer_panel.clone();
+        let panel_snapshot = panel.read(cx).snapshot()?;
+        let browser = &panel_snapshot.browser;
+        let chrome = panel_snapshot.chrome;
+        let tree = browser.view_mode == TransferBrowserViewMode::Tree;
+        let applicable: Vec<_> = ActionSurface::FileBrowserToolbar
+            .catalog()
+            .iter()
+            .copied()
+            .filter(|id| {
+                Action::from_id(id)
+                    .is_some_and(|action| action.applicable(browser.ordinary_transfer, tree))
+            })
+            .collect();
+        let (pinned, overflow_ids) = browser.toolbar_layout.header_toolbar(
+            &applicable,
+            transfer_header_capacity(chrome.panel_width, chrome.metrics),
+        );
+        let search_in_header = browser
+            .toolbar_layout
+            .header_ordered(ActionSurface::FileBrowserToolbar.catalog())
+            .contains(&"search");
+        let show_header_search = search_in_header
+            && (browser.search_expanded || !browser.search.is_empty())
+            && browser.search_field.is_some();
+        let mut header_search_input = show_header_search.then(|| {
+            let field = browser
+                .search_field
+                .clone()
+                .expect("header search is shown only with an input field");
+            let close = div()
+                .id(SharedString::from("transfer-browser-header-clear-search"))
+                .size(px(20.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
+                .text_color(rgb(chrome.palette.text_muted))
+                .cursor_pointer()
+                .hover(|this| {
+                    this.bg(rgb(chrome.palette.surface_elevated))
+                        .text_color(rgb(chrome.palette.text))
+                })
+                .child(
+                    svg()
+                        .size(px(13.))
+                        .path("icons/window/close.svg")
+                        .text_color(rgb(chrome.palette.text_muted)),
+                )
+                .on_click(cx.listener(|panel, _, window, cx| {
+                    cx.stop_propagation();
+                    panel.clear_or_close_transfer_browser_search(window, cx);
+                }));
+            let input = NyaSearchInput::new("transfer-browser-header-search", &field)
+                .metrics(chrome.metrics)
+                .compact()
+                .bare()
+                .trailing(close)
+                .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        panel.clear_or_close_transfer_browser_search(window, cx);
+                    }
+                }));
+            div()
+                .id(SharedString::from("transfer-browser-header-search-field"))
+                .size_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .child(input)
+                .into_any_element()
+        });
+        if show_header_search {
+            return header_search_input.map(|input| {
+                div()
+                    .id(SharedString::from("transfer-browser-header-search-overlay"))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(chrome.palette.primary))
+                    .bg(rgb(chrome.palette.surface))
+                    .shadow_lg()
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .child(input)
+                    .into_any_element()
+            });
+        }
+        let overflow: Vec<_> = overflow_ids
+            .into_iter()
+            .filter_map(Action::from_id)
+            .filter(|action| !(show_header_search && *action == Action::Search))
+            .collect();
+        if pinned.is_empty() && overflow.is_empty() && header_search_input.is_none() {
+            return None;
+        }
+        let palette = chrome.palette;
+        let mut bar = div().flex().items_center().gap_1().flex_none();
+        let target = browser.toolbar_target.clone();
+        for id in pinned {
+            let action = Action::from_id(id).expect("catalog action");
+            if action == Action::Search && show_header_search {
+                if let Some(input) = header_search_input.take() {
+                    bar = bar.child(input);
+                }
+                continue;
+            }
+            let selected = if tree {
+                browser
+                    .tree
+                    .rows
+                    .iter()
+                    .any(|row| !row.root && browser.tree.selected.contains(&row.key))
+            } else if browser.selected_remote_paths.is_empty() {
+                browser.selected_remote_path.is_some()
+            } else {
+                !browser.selected_remote_paths.is_empty()
+            };
+            let (_, icon, label, enabled, active) =
+                action.presentation(toolbar_state(browser), selected);
+            if action == Action::Upload {
+                let owner = panel.downgrade();
+                bar = bar.child(
+                    NyaDropdownMenu::new("transfer-browser-header-upload")
+                        .icon(icon)
+                        .icon_size(px(16.))
+                        .tooltip(label)
+                        .items_dynamic(move |_, cx| {
+                            owner
+                                .update(cx, |panel, cx| upload_items(panel, cx))
+                                .unwrap_or_default()
+                        }),
+                );
+                continue;
+            }
+            let action_target = target.clone();
+            let click = cx.listener(move |app, _, window, cx| {
+                app.run_file_toolbar_action(action, &action_target, window, cx);
+            });
+            bar = bar.child(
+                nyaterm_ui::presentation::panel_header_icon_button_with_metrics(
+                    palette,
+                    format!("transfer-browser-header-{}", action_id_suffix(action)),
+                    icon,
+                    label,
+                    active.filter(|active| *active).map(|_| palette.primary),
+                    enabled,
+                    chrome.metrics,
+                    click,
+                ),
+            );
+        }
+        if let Some(input) = header_search_input {
+            bar = bar.child(input);
+        }
+        if !overflow.is_empty() {
+            let owner = panel.downgrade();
+            bar = bar.child(
+                NyaDropdownMenu::new("transfer-browser-header-more")
+                    .icon("icons/conn/more.svg")
+                    .icon_size(px(16.))
+                    .tooltip(t!("common.more"))
+                    .items_dynamic(move |_, cx| {
+                        owner
+                            .update(cx, |panel, cx| overflow_items(panel, &overflow, cx))
+                            .unwrap_or_default()
+                    }),
+            );
+        }
+        Some(bar.into_any_element())
+    }
+
     pub(in crate::features::pages::transfers) fn file_toolbar_target_is_current(
         &self,
         target: &ToolbarTarget,
@@ -455,7 +522,7 @@ mod tests {
             assert_eq!(upload.len(), 3);
             assert_eq!(
                 upload[2].test_label(),
-                rust_i18n::t!("fileExplorer.uploadFolderContents")
+                nyaterm_i18n::t!("fileExplorer.uploadFolderContents")
             );
             assert!(items[1].test_presentation().3, "download needs a selection");
             assert!(items[2].test_presentation().3, "delete needs a selection");
@@ -465,7 +532,7 @@ mod tests {
             );
             assert_eq!(
                 items.last().unwrap().test_label(),
-                rust_i18n::t!("settings.customizeActions")
+                nyaterm_i18n::t!("settings.customizeActions")
             );
         });
         app.update(&mut cx, |app, cx| {
@@ -493,7 +560,7 @@ mod tests {
                 .catalog()
                 .iter()
                 .copied()
-                .filter(|id| Action::from_id(id).unwrap().applicable(local, tree))
+                .filter(|id| Action::from_id(id).unwrap().applicable(!local, tree))
                 .collect();
             let (pinned, overflow) = ActionLayout::default().toolbar(&catalog, capacity(160.));
             assert_eq!(pinned.len(), 4);

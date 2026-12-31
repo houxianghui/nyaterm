@@ -134,6 +134,7 @@ pub(in crate::features) struct NativeLedgerUpdate {
 fn status(status: AgentRunStatus) -> AgentRunHistoryStatus {
     match status {
         AgentRunStatus::Planning => AgentRunHistoryStatus::Planning,
+        AgentRunStatus::Paused(_) => AgentRunHistoryStatus::WaitingForUser,
         AgentRunStatus::Running => AgentRunHistoryStatus::Running,
         AgentRunStatus::NeedsApproval => AgentRunHistoryStatus::NeedsApproval,
         AgentRunStatus::WaitingForUser => AgentRunHistoryStatus::WaitingForUser,
@@ -158,7 +159,7 @@ fn fingerprint(run: &AgentRun) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     use std::hash::Hash as _;
     (
-        run.status as u8,
+        format!("{:?}", run.status),
         run.used_steps,
         &plan,
         &verification,
@@ -204,7 +205,7 @@ pub(in crate::features) fn project_run_record(
             })
             .collect(),
         plan_revision: revision,
-        used_steps: run.used_steps,
+        used_steps: u16::try_from(run.used_steps).unwrap_or(u16::MAX),
         final_verification,
     }
 }

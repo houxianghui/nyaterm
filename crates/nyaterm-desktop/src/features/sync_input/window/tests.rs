@@ -63,7 +63,7 @@ fn draw_dialog_with_focus(cx: &mut VisualTestContext) {
     draw(cx);
     // Native windows run this one-shot callback after drawing; the test host
     // must advance it explicitly before keyboard input reaches the dialog.
-    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.update(|window, cx| window.run_next_frame_callbacks(cx));
     draw(cx);
 }
 
@@ -106,10 +106,9 @@ fn session_lists_scroll_to_last_row_without_moving_search_or_footer(cx: &mut Tes
     });
     let parent = parent_window(cx, &app);
     let mut visual = open_groups(cx, &app, parent);
-    let handle = app.read_with(cx, |app, _| app.sync_input.window.handle().unwrap());
 
     for dimensions in [size(px(960.), px(640.)), size(px(760.), px(480.))] {
-        visual.simulate_window_resize(handle.into(), dimensions);
+        visual.simulate_resize(dimensions);
         draw(&mut visual);
         assert!(visual.debug_bounds("sync-group-header").is_none());
         let search = visual.debug_bounds("sync-sessions-search").unwrap();
@@ -274,7 +273,6 @@ fn name_and_search_focus_rings_remain_visible_at_panel_edges(cx: &mut TestAppCon
     let app = app_with_visible_local_session(cx, dir.path(), "session-0");
     let parent = parent_window(cx, &app);
     let mut visual = open_groups(cx, &app, parent);
-    let handle = app.read_with(cx, |app, _| app.sync_input.window.handle().unwrap());
     let mut input_ids = vec!["sync.groups.search".to_string()];
 
     for has_group in [false, true] {
@@ -286,7 +284,7 @@ fn name_and_search_focus_rings_remain_visible_at_panel_edges(cx: &mut TestAppCon
             input_ids.push(format!("sync.group-name.{group_id}"));
         }
         for dimensions in [size(px(960.), px(640.)), size(px(760.), px(480.))] {
-            visual.simulate_window_resize(handle.into(), dimensions);
+            visual.simulate_resize(dimensions);
             for scale in [1., 1.25] {
                 visual.simulate_scale_factor_change(scale);
                 draw(&mut visual);

@@ -15,7 +15,6 @@ use crate::models::GithubGistAuthState;
 use crate::models::KeywordHighlightEditorField;
 use crate::models::SettingsTab;
 use crate::models::SnapshotPasswordPromptState;
-use crate::theme::ThemePalette;
 use gpui::Context;
 use gpui::Entity;
 use gpui::SharedString;
@@ -33,38 +32,9 @@ use std::sync::Arc;
 
 use super::SettingsPanel;
 
-/// Background colours are resolved by the app because the panel is cached: it
-/// only repaints when a new snapshot arrives, so wallpaper, window material, and
-/// content opacity must travel inside the snapshot to reach it.
-#[derive(Clone, Copy, PartialEq)]
-pub(in crate::features) struct SettingsChrome {
-    pub metrics: nyaterm_ui::sizing::UiMetrics,
-    pub palette: ThemePalette,
-    /// The page's single tinted layer, honouring content opacity.
-    pub surface: gpui::Rgba,
-    pub transparent_bg: gpui::Rgba,
-    pub transparent_surface: gpui::Rgba,
-    pub transparent_section_header: gpui::Rgba,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::features) enum SettingsSectionPresentation {
-    General,
-    Appearance,
-    Interaction,
-    Keybindings,
-    TerminalGeneral,
-    RemoteMonitoring,
-    Search,
-    Translation,
-    AiGeneral,
-    AiModels,
-    AiRules,
-    AiAgents,
-    Transfer,
-    Security,
-    SyncBackup,
-}
+pub(in crate::features) use nyaterm_settings_gpui::{
+    MasterPasswordPresentation, SettingsChrome, SettingsSectionPresentation,
+};
 
 #[derive(Clone)]
 pub(in crate::features) struct SettingsSnapshot {
@@ -218,12 +188,6 @@ impl SettingsPresentation {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub(in crate::features) struct MasterPasswordPresentation {
-    pub enabled: bool,
-    pub draft: nyaterm_core::SecretString,
-}
-
 impl SettingsPresentation {
     pub(in crate::features) fn summary(&self) -> &AppSettingsSummary {
         &self.summary
@@ -332,7 +296,6 @@ pub(in crate::features) struct AiSettingsPresentation {
     pub(in crate::features) agent_management: AgentManagementView,
     pub(in crate::features) agent_editor: crate::features::ai::agent_settings::AgentEditorView,
     pub(in crate::features) mcp_activity: crate::features::mcp::activity::McpActivityView,
-    pub(in crate::features) background_tasks: crate::features::mcp::tasks::BackgroundTasksView,
 }
 
 impl AiSettingsPresentation {
@@ -347,7 +310,6 @@ impl AiSettingsPresentation {
             agent_management: AgentManagementView::default(),
             agent_editor: Default::default(),
             mcp_activity: Default::default(),
-            background_tasks: Default::default(),
         }
     }
 }
@@ -375,6 +337,8 @@ pub(in crate::features) struct CloudSyncPresentation {
     pub(in crate::features) live_state: CloudSyncLiveState,
     pub(in crate::features) conflict: Option<CloudSyncConflictState>,
     pub(in crate::features) github_auth: GithubGistAuthState,
+    pub(in crate::features) compatibility_repair_candidates:
+        Option<Vec<nyaterm_core::cloud_sync::CompatibilityPointerCandidate>>,
 }
 
 impl Default for CloudSyncPresentation {
@@ -391,6 +355,7 @@ impl Default for CloudSyncPresentation {
             live_state: CloudSyncLiveState::Idle,
             conflict: None,
             github_auth: GithubGistAuthState::default(),
+            compatibility_repair_candidates: None,
         }
     }
 }

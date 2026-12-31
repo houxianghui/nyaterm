@@ -2,8 +2,8 @@ use crate::features::NyaTermApp;
 use crate::features::session::notice_runtime::session_notice_text;
 use crate::features::session::notices::{ConnectionNoticePhase, SessionNoticeKind};
 use gpui::{AnyElement, Context, IntoElement, Window, div, prelude::*, px, relative, rgb};
+use nyaterm_i18n::t;
 use nyaterm_ui::{NyaButton, NyaButtonVariant, NyaScrollable, NyaSelectableText};
-use rust_i18n::t;
 
 impl NyaTermApp {
     pub(super) fn with_session_notice_bar(
@@ -311,7 +311,7 @@ mod tests {
             app.publish_session_notice("s1", SessionNoticeKind::Error("fixture detail".into()));
         });
         let host_app = app.clone();
-        let (_, visual) = cx.add_window_view(move |window, cx| {
+        let (_, ref mut visual) = cx.add_window_view(move |window, cx| {
             let fixture = cx.new(|_| NoticeFixture(host_app));
             nyaterm_ui::nya_root(fixture, window, cx)
         });
@@ -358,7 +358,7 @@ mod tests {
             );
             app.session.notices.toggle_expanded("s1");
         });
-        let (_, visual) = cx.add_window_view(move |window, cx| {
+        let (_, ref mut visual) = cx.add_window_view(move |window, cx| {
             let fixture = cx.new(|_| NoticeFixture(app));
             nyaterm_ui::nya_root(fixture, window, cx)
         });

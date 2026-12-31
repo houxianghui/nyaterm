@@ -1,8 +1,8 @@
 use gpui::{
     Context, IntoElement, KeyDownEvent, MouseButton, Window, div, prelude::*, px, rgb, rgba,
 };
+use nyaterm_i18n::t;
 use nyaterm_ui::{NyaScrollable, presentation::FittedMenuRows, radius_md};
-use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::shell::tab_mouse::TabActionTarget;
@@ -69,6 +69,11 @@ impl NyaTermApp {
                 t!("tabCtx.disconnect"),
             ),
             ("close_tab", "tab-ctx-close", t!("tabCtx.close")),
+            (
+                "close_all_interrupted",
+                "tab-ctx-close-interrupted",
+                t!("tabCtx.closeAllInterrupted"),
+            ),
         ] {
             let enabled = self.tab_target_action_enabled(&target, action);
             let target = target.clone();

@@ -57,6 +57,12 @@ impl NyaTermApp {
             cx.notify();
             return;
         };
+        if crate::models::is_playback_session_id(&source_session_id) {
+            self.shell
+                .set_status(nyaterm_i18n::t!("recording.readOnly").to_string());
+            cx.notify();
+            return;
+        }
         let Some(metadata) = self.session.metadata(&source_session_id).cloned() else {
             self.shell
                 .set_status("active session cannot be duplicated".to_string());
@@ -353,6 +359,12 @@ impl NyaTermApp {
         session_id: String,
         cx: &mut Context<Self>,
     ) {
+        if crate::models::is_playback_session_id(&session_id) {
+            self.shell
+                .set_status(nyaterm_i18n::t!("recording.readOnly").to_string());
+            cx.notify();
+            return;
+        }
         self.stop_scripts_for_session(&session_id, cx);
         if self.session.session_is_busy(&session_id) {
             self.shell
@@ -500,6 +512,12 @@ impl NyaTermApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if crate::models::is_playback_session_id(&session_id) {
+            self.shell
+                .set_status(nyaterm_i18n::t!("recording.readOnly").to_string());
+            cx.notify();
+            return;
+        }
         if self.terminal_local_mode_session() == Some(session_id.as_str()) {
             self.exit_terminal_local_mode(cx);
         }
@@ -543,7 +561,7 @@ impl NyaTermApp {
                 .cloned()
             else {
                 self.shell
-                    .set_status(rust_i18n::t!("terminal.savedConnectionDeleted"));
+                    .set_status(nyaterm_i18n::t!("terminal.savedConnectionDeleted"));
                 cx.notify();
                 return;
             };
@@ -552,7 +570,7 @@ impl NyaTermApp {
                 .matches_saved_protocol(&connection.config)
             {
                 self.shell
-                    .set_status(rust_i18n::t!("terminal.savedConnectionProtocolChanged"));
+                    .set_status(nyaterm_i18n::t!("terminal.savedConnectionProtocolChanged"));
                 cx.notify();
                 return;
             }
@@ -591,7 +609,7 @@ impl NyaTermApp {
                     .contains(config.port_name.trim())
                 {
                     self.shell
-                        .set_status(rust_i18n::t!("dialog.serialPortInUse"));
+                        .set_status(nyaterm_i18n::t!("dialog.serialPortInUse"));
                     cx.notify();
                     return;
                 }
@@ -642,7 +660,9 @@ impl NyaTermApp {
         if self.remote_desktop.is_session(&old_id) {
             let _ = self.close_remote_desktop_runtime(&old_id, cx);
         } else {
-            let _ = self.session.manager().close(&old_id);
+            if !crate::models::is_playback_session_id(&old_id) {
+                let _ = self.session.manager().close(&old_id);
+            }
         }
         self.disconnect_recording_for_session(&old_id);
         self.clear_terminal_mouse_report_for_session(&old_id);
@@ -727,7 +747,7 @@ impl NyaTermApp {
                     );
                 } else {
                     self.shell
-                        .set_status(rust_i18n::t!("android.connectionUnavailable").into_owned());
+                        .set_status(nyaterm_i18n::t!("android.connectionUnavailable").into_owned());
                 }
             }
             SessionLaunchConfig::Local(mut config) => {
@@ -968,7 +988,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-        let cx = session_focus_test_window(&mut cx, &app);
+        let cx = &mut session_focus_test_window(&mut cx, &app);
         cx.update(|window, cx| app.update(cx, |app, cx| {
             let metadata = app.session.metadata_mut("source").unwrap();
             metadata.launch_config = SessionLaunchConfig::Telnet(nyaterm_transport::TelnetSessionConfig {
@@ -1005,7 +1025,7 @@ mod tests {
             let mut cx = TestAppContext::single();
             let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
             let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-            let cx = session_focus_test_window(&mut cx, &app);
+            let cx = &mut session_focus_test_window(&mut cx, &app);
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     let metadata = app.session.metadata_mut("source").unwrap();
@@ -1033,7 +1053,7 @@ mod tests {
         let mut cx = TestAppContext::single();
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-        let cx = session_focus_test_window(&mut cx, &app);
+        let cx = &mut session_focus_test_window(&mut cx, &app);
 
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -1071,7 +1091,7 @@ mod tests {
             let mut cx = TestAppContext::single();
             let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
             let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-            let cx = session_focus_test_window(&mut cx, &app);
+            let cx = &mut session_focus_test_window(&mut cx, &app);
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     if missing_source {
@@ -1108,7 +1128,7 @@ mod tests {
             let mut cx = TestAppContext::single();
             let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
             let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-            let cx = session_focus_test_window(&mut cx, &app);
+            let cx = &mut session_focus_test_window(&mut cx, &app);
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     let mut metadata = app.session.metadata("source").unwrap().clone();
@@ -1149,7 +1169,7 @@ mod tests {
             let mut cx = TestAppContext::single();
             let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
             let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-            let cx = session_focus_test_window(&mut cx, &app);
+            let cx = &mut session_focus_test_window(&mut cx, &app);
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     if missing_source {
@@ -1179,7 +1199,7 @@ mod tests {
             let mut cx = TestAppContext::single();
             let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
             let app = app_with_visible_local_session(&mut cx, root.path(), "source");
-            let cx = session_focus_test_window(&mut cx, &app);
+            let cx = &mut session_focus_test_window(&mut cx, &app);
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     let mut metadata = app.session.metadata("source").unwrap().clone();

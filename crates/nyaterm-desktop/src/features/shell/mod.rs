@@ -27,8 +27,8 @@ mod status_clocks;
 pub(in crate::features) mod system_theme;
 mod tab_drag;
 pub(in crate::features) mod tab_mouse;
-pub(in crate::features) mod tab_reorder;
 pub(in crate::features) mod tab_style;
+pub(in crate::features) use nyaterm_workspace_gpui::tab_reorder;
 mod tab_windows_runtime;
 mod terminal_recovery;
 pub(crate) mod tray;
@@ -37,7 +37,7 @@ pub(in crate::features) mod window_material;
 mod workspace_runtime;
 
 pub(in crate::features) use activity_bar_runtime::{
-    ActivityBarDragPayload, ActivityBarDragPreview,
+    ActivityBarDragPayload, ActivityBarDragPreview, ActivityBarDropTarget,
 };
 pub(in crate::features) use appearance::{
     appearance_font_stack, configured_appearance_font_stack, gpui_code_font_family,
@@ -58,3 +58,7 @@ mod window_state;
 pub(in crate::features) use window_state::TerminalWindowDockResult;
 
 mod editor_tabs;
+pub(in crate::features) use editor_tabs::ReferencedTabHide;
+
+#[cfg(test)]
+mod page_scroll_tests;

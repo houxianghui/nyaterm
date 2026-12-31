@@ -1,7 +1,7 @@
 use nyaterm_files::file_browser::{FileBrowserBackendKind, file_browser_name, file_browser_parent};
 use nyaterm_files::sftp::{RemoteFilePath, SftpFileEntry};
+use nyaterm_i18n::t;
 use nyaterm_ui::file_navigation::Breadcrumb;
-use rust_i18n::t;
 pub fn breadcrumbs(
     kind: FileBrowserBackendKind,
     path: &RemoteFilePath,
@@ -49,6 +49,13 @@ pub fn breadcrumbs(
 }
 
 pub fn child_paths(entries: &[SftpFileEntry], hidden: bool) -> Vec<(String, RemoteFilePath)> {
+    child_directories(entries, hidden)
+        .into_iter()
+        .map(|entry| (entry.name.clone(), entry.remote_path()))
+        .collect()
+}
+
+pub(crate) fn child_directories(entries: &[SftpFileEntry], hidden: bool) -> Vec<&SftpFileEntry> {
     let mut entries = entries
         .iter()
         .filter(|entry| {
@@ -63,19 +70,20 @@ pub fn child_paths(entries: &[SftpFileEntry], hidden: bool) -> Vec<(String, Remo
             .then_with(|| a.name.cmp(&b.name))
     });
     entries
-        .into_iter()
-        .map(|entry| (entry.name.clone(), entry.remote_path()))
-        .collect()
 }
-
 #[cfg(test)]
 mod tests {
     use super::breadcrumbs;
     use nyaterm_files::file_browser::FileBrowserBackendKind;
     use nyaterm_files::sftp::RemoteFilePath;
 
+    fn preload_catalog() {
+        nyaterm_i18n::preload().expect("catalog");
+    }
+
     #[test]
     fn absolute_breadcrumbs_stop_at_the_posix_root() {
+        preload_catalog();
         for kind in [FileBrowserBackendKind::Remote, FileBrowserBackendKind::Adb] {
             for (path, labels) in [
                 ("/", vec!["/"]),
@@ -100,6 +108,7 @@ mod tests {
 
     #[test]
     fn remote_breadcrumb_targets_preserve_raw_bytes_including_the_root() {
+        preload_catalog();
         let path = RemoteFilePath::from_raw("/data/�/work", b"/data/\xff/work");
         let segments = breadcrumbs(FileBrowserBackendKind::Remote, &path);
         let targets = segments
@@ -122,6 +131,7 @@ mod tests {
 
     #[test]
     fn relative_breadcrumbs_keep_the_current_directory_root() {
+        preload_catalog();
         let segments = breadcrumbs(
             FileBrowserBackendKind::Remote,
             &RemoteFilePath::new("work/src"),

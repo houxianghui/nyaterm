@@ -25,7 +25,7 @@ use super::presentation::AiAgentStepKind;
 impl NyaTermApp {
     pub(in crate::features) fn upsert_ai_agent_step(
         &mut self,
-        step_index: u16,
+        step_index: u64,
         status: AiAgentStepStatus,
         kind: AiAgentStepKind,
         title: impl Into<String>,
@@ -37,7 +37,7 @@ impl NyaTermApp {
 
     pub(in crate::features) fn toggle_ai_agent_thought_expanded(
         &mut self,
-        step_index: u16,
+        step_index: u64,
         cx: &mut Context<Self>,
     ) {
         self.ai.toggle_agent_thought_expanded(step_index);
@@ -46,7 +46,7 @@ impl NyaTermApp {
 
     pub(in crate::features) fn toggle_ai_agent_output_expanded(
         &mut self,
-        step_index: u16,
+        step_index: u64,
         cx: &mut Context<Self>,
     ) {
         self.ai.toggle_agent_output_expanded(step_index);
@@ -56,7 +56,6 @@ impl NyaTermApp {
     pub(in crate::features) fn record_ai_command_card_audit(
         &mut self,
         card: &AiCommandCard,
-        execute: bool,
         inserted_to_terminal: bool,
         cx: &mut Context<Self>,
     ) {
@@ -76,16 +75,12 @@ impl NyaTermApp {
             connection_id: target_session_id
                 .and_then(|id| self.session.metadata(id))
                 .and_then(|metadata| metadata.source_connection_id.clone()),
-            action: if execute {
-                "ai.command_card_run".to_string()
-            } else {
-                "ai.command_card_insert".to_string()
-            },
-            user_input: Some(self.ai.chat_response_preview().to_string()),
-            generated_command: Some(card.command.clone()),
+            action: "ai.command_card_run".to_string(),
+            user_input: None,
+            generated_command: None,
             risk_level: card.risk_level.clone(),
             inserted_to_terminal,
-            executed: execute,
+            executed: inserted_to_terminal,
             blocked: false,
             ..Default::default()
         };
@@ -142,7 +137,7 @@ impl NyaTermApp {
         }
         let (_, step_index) = self
             .ai
-            .begin_agent_step(self.ai.run_settings().max_agent_steps.unwrap_or(10).max(1))?;
+            .begin_agent_step(self.ai.run_settings().max_agent_steps.unwrap_or(10))?;
         let timeout = Duration::from_millis(
             self.ai
                 .run_settings()
@@ -161,7 +156,7 @@ impl NyaTermApp {
             default_target_session_id: Some(terminal_session_id.into()),
             command: card.command.clone(),
             step_index,
-            max_steps: self.ai.run_settings().max_agent_steps.unwrap_or(10).max(1),
+            max_steps: self.ai.run_settings().max_agent_steps.unwrap_or(10),
         };
         self.ai.set_agent_loop(state);
         let (reply, result) = tokio::sync::oneshot::channel::<
@@ -181,20 +176,44 @@ impl NyaTermApp {
                 this.ai.switch_scope(&scope);
                 if this.ai.agent_loop_snapshot().is_some_and(|state| state.execution_id == callback_id)
                     && let Some(state) = this.ai.take_agent_loop_for_session(&session_id) {
-                    match result {
-                        Ok(Ok(value)) if value["timedOut"] != true && value["sourceTruncated"] != true => {
-                            let value: nyaterm_mcp_protocol::TerminalExecuteResult = serde_json::from_value(value).expect("terminal execution result");
-                            let observation = CommandObservation { output: value.output, exit_code: value.exit_code, duration_ms: value.duration_ms };
-                            this.ai.record_agent_observation(state.step_index, &observation, observation_summary(&observation));
-                            this.start_ai_agent_continuation(state, observation, cx);
+                    let step_index = state.step_index;
+                    let completed = match result {
+                        Ok(Ok(value))
+                            if value["timedOut"] != true && value["sourceTruncated"] != true =>
+                        {
+                            match serde_json::from_value::<nyaterm_mcp_protocol::TerminalExecuteResult>(
+                                value,
+                            ) {
+                                Ok(value) => {
+                                    let observation = CommandObservation {
+                                        output: value.output,
+                                        exit_code: value.exit_code,
+                                        duration_ms: value.duration_ms,
+                                    };
+                                    this.ai.record_agent_observation(
+                                        state.step_index,
+                                        &observation,
+                                        observation_summary(&observation),
+                                    );
+                                    this.start_ai_agent_continuation(state, observation, cx);
+                                    true
+                                }
+                                Err(_) => false,
+                            }
                         }
-                        _ => {
-                            this.ai.upsert_agent_step(state.step_index, AiAgentStepStatus::Failed,
-                                AiAgentStepKind::Diagnostic, "Execution stopped", "Terminal execution is incomplete; review the terminal before starting another command.");
-                            this.ai.set_panel_status(
-                                rust_i18n::t!("ai.status.executionIncomplete").to_string(),
-                            );
-                        }
+                        _ => false,
+                    };
+                    if !completed {
+                        this.ai.upsert_agent_step(
+                            step_index,
+                            AiAgentStepStatus::Failed,
+                            AiAgentStepKind::Diagnostic,
+                            "Execution stopped",
+                            "Terminal execution is incomplete; review the terminal before starting another command.",
+                        );
+                        this.ai.set_panel_status(
+                            nyaterm_i18n::t!("ai.status.executionIncomplete").to_string(),
+                        );
                     }
                 }
                 this.ai.switch_scope(&visible);
@@ -372,13 +391,9 @@ impl NyaTermApp {
         observation_message: String,
         cx: &mut Context<Self>,
     ) {
-        let conversation = self.ai.agent_conversation_snapshot();
-        let Some(launch) = self
-            .ai
-            .begin_agent_continuation(&state, &observation_message)
-        else {
+        if state.ai_session_id != self.ai.chat_session_id() || self.ai.chat_is_pending() {
             return;
-        };
+        }
         let settings = self.ai.run_settings().clone();
         let terminal_session_id = state.terminal_session_id.clone();
         let owner_terminal_id = self
@@ -428,12 +443,25 @@ impl NyaTermApp {
             context,
             options: nyaterm_core::AiRequestOptions {
                 language: self.ai.agent_task_language().to_string(),
-                history_turns: state.max_steps.saturating_mul(2).saturating_add(2),
+                history_turns: 100,
                 agent_json_protocol: self.ai.agent_uses_json_protocol(),
                 ..Default::default()
             },
         };
-        self.launch_native_chat(request, launch, Some(conversation), false, cx);
+        if request.agent_kind == nyaterm_core::AiAgentKind::Nyaterm {
+            self.ai
+                .adopt_command_run(request, state.step_index.saturating_add(1));
+            self.start_native_agent_continuation(cx);
+        } else {
+            let conversation = self.ai.agent_conversation_snapshot();
+            let Some(launch) = self
+                .ai
+                .begin_agent_continuation(&state, &request.user_input)
+            else {
+                return;
+            };
+            self.launch_native_chat(request, launch, Some(conversation), false, cx);
+        }
         self.defer_ai_panel_snapshot_flush(cx);
     }
 
@@ -478,10 +506,10 @@ impl NyaTermApp {
         let Some(terminal_session_id) = card.target_terminal_session_id.clone() else {
             return;
         };
-        let max_steps = self.ai.run_settings().max_agent_steps.unwrap_or(10).max(1);
+        let max_steps = self.ai.run_settings().max_agent_steps.unwrap_or(10);
         let Ok((_, step_index)) = self.ai.begin_agent_step(max_steps) else {
             self.ai
-                .set_panel_status(rust_i18n::t!("ai.status.agentStepLimit").to_string());
+                .set_panel_status(nyaterm_i18n::t!("ai.status.agentStepLimit").to_string());
             self.defer_ai_panel_snapshot_flush(cx);
             return;
         };
@@ -501,7 +529,7 @@ impl NyaTermApp {
                     .metadata(&terminal_session_id)
                     .and_then(|metadata| metadata.source_connection_id.clone()),
                 action: "ai.agent_reject_execute".to_string(),
-                generated_command: Some(card.command.clone()),
+                generated_command: None,
                 risk_level: card.risk_level.clone(),
                 blocked: true,
                 session_id: Some(self.ai.chat_session_id().to_string()),

@@ -5,11 +5,11 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 use nyaterm_core::{AgentCommandExecutionMode, AiAgentKind, AiMode};
+use nyaterm_i18n::t;
 use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaDropdownMenu, NyaInputShell, NyaMenuAnchor, NyaMenuItem,
-    NyaScrollable, NyaSearchInput,
+    NyaSearchInput,
 };
-use rust_i18n::t;
 
 use super::components::{ai_send_button, execution_mode_label};
 use super::layout::COMPOSER_HEIGHT_MAX;
@@ -105,7 +105,18 @@ impl AiPanel {
             .toolbar
             .map_or(px(0.), |bar| bar.modes.size.width);
         let mode_controls = self.ai_mode_controls(snapshot, available, window, cx);
-        let model_control = if snapshot.external_agent {
+        let model_control = if let Some(controls) = &snapshot.codex {
+            let disabled = composer_disabled || snapshot.running;
+            div()
+                .min_w_0()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(nyaterm_ai_gpui::layout::ACTION_GAP)
+                .child(self.codex_model_control(controls, disabled, cx))
+                .children(self.codex_effort_control(controls, disabled, cx))
+                .into_any_element()
+        } else if snapshot.external_agent {
             ai_agent_status_badge(snapshot).into_any_element()
         } else {
             self.ai_model_selector(snapshot, cx).into_any_element()
@@ -176,7 +187,14 @@ impl AiPanel {
                 .child(mention)
                 .into_any_element(),
             model_control,
-            ai_send_button(palette, snapshot.running, send_disabled, cx).into_any_element(),
+            ai_send_button(
+                snapshot.send_with_modifier,
+                palette,
+                snapshot.running,
+                send_disabled,
+                cx,
+            )
+            .into_any_element(),
         );
         let toolbar_entity = cx.weak_entity();
         let footer = nyaterm_ai_gpui::composer::footer(
@@ -219,7 +237,14 @@ impl AiPanel {
                 } else {
                     return row;
                 };
-                let (left, bottom, width) = toolbar.menu_position(snapshot.execution_menu_open);
+                let max_width = if snapshot.execution_menu_open && snapshot.profile_policy.is_some()
+                {
+                    px(368.)
+                } else {
+                    px(260.)
+                };
+                let (left, bottom, width) =
+                    toolbar.menu_position(snapshot.execution_menu_open, max_width);
                 // Keep the menu above deferred resize handles and inside the toolbar edges.
                 row.child(
                     deferred(
@@ -333,6 +358,64 @@ impl AiPanel {
                         this.child(self.ai_mention_popover(snapshot, cx))
                     }),
             )
+            .when_some(snapshot.native_run.as_ref(), |this, run| {
+                use nyaterm_core::ai::harness::{AgentRunStatus, PauseReason, ResumeAction};
+                let AgentRunStatus::Paused(reason) = run.status else {
+                    return this;
+                };
+                let label = match reason {
+                    PauseReason::UncertainExecution => t!("ai.unknownResult"),
+                    PauseReason::StepLimit => t!("ai.stepPaused"),
+                    PauseReason::RepeatedFailure => t!("ai.repeatPaused"),
+                    PauseReason::NoProgress => t!("ai.noProgress"),
+                };
+                let mut buttons = div().flex().flex_wrap().gap_1();
+                for (id, title, action, instruction) in [
+                    ("resume", t!("ai.resumeRun"), ResumeAction::Continue, None),
+                    (
+                        "instruct",
+                        t!("ai.resumeWithText"),
+                        ResumeAction::Continue,
+                        Some(snapshot.prompt_draft.clone()),
+                    ),
+                    (
+                        "unlimited",
+                        t!("ai.unlimitedRun"),
+                        ResumeAction::Unlimited,
+                        None,
+                    ),
+                    ("summary", t!("ai.endRun"), ResumeAction::Summarize, None),
+                ] {
+                    if instruction
+                        .as_ref()
+                        .is_some_and(|s| s.trim().is_empty() || !snapshot.attachments.is_empty())
+                    {
+                        continue;
+                    }
+                    let run_id = run.run_id.clone();
+                    buttons = buttons.child(NyaButton::new(id, title).small().on_click(
+                        cx.listener(move |panel, _, _, cx| {
+                            panel.with_app(cx, |app, cx| {
+                                app.resume_native_agent(
+                                    &run_id,
+                                    action,
+                                    instruction.as_deref(),
+                                    cx,
+                                );
+                            });
+                        }),
+                    ));
+                }
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_color(rgb(palette.warning))
+                        .child(format!("{label} · {}", run.used_steps))
+                        .child(buttons),
+                )
+            })
             .when(snapshot.file_action_ready, |this| {
                 this.child(
                     div()
@@ -341,29 +424,11 @@ impl AiPanel {
                         .child(t!("ai.fileActionReady")),
                 )
             });
-        let editable_viewport = div()
-            .min_h_0()
-            .min_w_0()
-            .w_full()
-            .when_some(limits, |this, limits| this.max_h(limits.editable))
-            .child(editable);
-        let editable_viewport = if scroll_context {
-            editable_viewport.overflow_y_scrollbar().into_any_element()
-        } else {
-            editable_viewport.into_any_element()
-        };
-        // Keep the viewport's layout outside the wrapper's scroll-translated
-        // content node; the footer and menus remain siblings of this shell.
-        let editable_viewport = div()
-            .debug_selector(|| "ai-composer-editable-viewport".to_string())
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .when_some(limits, |this, limits| this.max_h(limits.editable))
-            .child(editable_viewport);
-
+        let editable_viewport = nyaterm_ai_gpui::composer::editable_viewport(
+            editable.into_any_element(),
+            limits.map(|l| l.editable),
+            scroll_context,
+        );
         div()
             .debug_selector(|| "ai-composer".to_string())
             .can_drop(|drag, _, _| drag.is::<gpui::ExternalPaths>())
@@ -405,7 +470,7 @@ impl AiPanel {
                     .read(cx)
                     .component_focus_handle(cx)
                     .contains_focused(window, cx),
-                editable_viewport.into_any_element(),
+                editable_viewport,
                 footer.into_any_element(),
             ))
             .when(snapshot.mention_open && scroll_context, |this| {
@@ -471,7 +536,15 @@ impl AiPanel {
         let inner_height = (session_height - 4.).max(18.);
         let ask_label = t!("ai.modeAsk").to_string();
         let agent_label = t!("ai.modeAgent").to_string();
-        let label = execution_mode_label(&snapshot.command_execution_mode);
+        let label = if let Some(policy) = &snapshot.profile_policy {
+            super::permissions::preset_label(policy.current.matching_preset().as_ref())
+        } else {
+            snapshot
+                .command_execution_mode
+                .as_ref()
+                .map(execution_mode_label)
+                .unwrap_or_else(|| t!("ai.permission.observer").to_string())
+        };
         let font_size = nyaterm_ui::typography::UI_CAPTION_REMS.to_pixels(window.rem_size());
         let shape_width = |text: &str| {
             let run = window.text_style().to_run(text.len());
@@ -700,13 +773,34 @@ impl AiPanel {
             .metrics
             .text_height(nyaterm_ai_gpui::layout::SESSION_CONTROL_HEIGHT, 1);
         let tray_bg = nyaterm_ai_gpui::composer::session_tray_surface(palette);
-        let mode = &snapshot.command_execution_mode;
+        let policy = snapshot.profile_policy.as_ref();
+        let (heading, locked) = if let Some(profile) = policy {
+            (t!("ai.tools.title"), profile.locked)
+        } else {
+            (
+                t!("ai.agentCommandExecutionMode"),
+                snapshot.command_execution_mode.is_none(),
+            )
+        };
+        // A custom preset can grant unattended writes even when commands need approval.
+        let mode = if policy.is_some_and(|profile| {
+            use nyaterm_core::ai::external_agents::permissions::Rule;
+            profile.current.delete_files == Rule::Allow
+                || profile.current.change_files == Rule::Allow
+        }) {
+            &AgentCommandExecutionMode::Auto
+        } else {
+            snapshot
+                .command_execution_mode
+                .as_ref()
+                .unwrap_or(&AgentCommandExecutionMode::ConfirmEach)
+        };
         let icon = match mode {
             AgentCommandExecutionMode::Auto => "icons/ai/exec-auto.svg",
             AgentCommandExecutionMode::Smart => "icons/ai/exec-smart.svg",
             AgentCommandExecutionMode::ConfirmEach => "icons/shield-check.svg",
         };
-        let label = if short {
+        let label = if short && policy.is_none() && snapshot.command_execution_mode.is_some() {
             t!(match mode {
                 AgentCommandExecutionMode::ConfirmEach => "ai.executionShortConfirm",
                 AgentCommandExecutionMode::Smart => "ai.executionShortSmart",
@@ -764,11 +858,10 @@ impl AiPanel {
             .text_color(rgb(fg))
             .variant(NyaButtonVariant::Ghost)
             .selected(snapshot.execution_menu_open)
-            .disabled(snapshot.running)
+            .disabled(snapshot.running || locked)
             .tooltip(format!(
-                "{} · {}",
-                t!("ai.agentCommandExecutionMode"),
-                full_label
+                "{} · {heading} · {full_label}",
+                snapshot.agent_label
             ))
             .on_click(cx.listener(|panel, _, window, cx| {
                 panel.with_app(cx, |app, cx| {
@@ -781,7 +874,8 @@ impl AiPanel {
         div()
             .debug_selector(|| "ai-execution-mode-chip".to_string())
             .ml_auto()
-            .flex_none()
+            .min_w_0()
+            .when(!short, |chip| chip.flex_none())
             .h(px(session_height))
             .rounded(px(6.))
             .when_some(pill_bg, |chip, fill| chip.bg(rgba(fill)))

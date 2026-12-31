@@ -9,11 +9,11 @@ use std::ops::Range;
 
 pub type CommandGrouping =
     Arc<dyn Fn(ScriptLanguage, &str) -> Option<Vec<Range<usize>>> + Send + Sync>;
+use nyaterm_i18n::t;
 use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaDropdownMenu, NyaIconButton, NyaMenuItem, NyaScrollable as _,
     NyaTooltip, ThemePalette,
 };
-use rust_i18n::t;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -548,7 +548,10 @@ fn code_actions(
                 .color(rgb(palette.text_muted))
                 .tooltip(t!("menu.copy"))
                 .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()))
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        gpui::ClipboardItem::new_string(code.clone()),
+                    )
                 }),
         )
         .into_any_element()

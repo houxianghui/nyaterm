@@ -1,6 +1,6 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
-use gpui::{Context, FontWeight, IntoElement, SharedString, div, prelude::*, px, relative, rgb};
+use gpui::{Context, FontWeight, IntoElement, SharedString, div, prelude::*, px, rgb};
 use nyaterm_ui::NyaButton;
 
 use super::super::super::NyaTermApp;
@@ -306,61 +306,14 @@ impl NyaTermApp {
                 let first_el = self.render_workspace_pane_node(*first, first_corners, cx);
                 let second_el = self.render_workspace_pane_node(*second, second_corners, cx);
                 let divider = self.workspace_split_resize_handle(id.clone(), direction, cx);
-                let primary_basis =
-                    relative(WorkspacePaneNode::primary_weight(ratio_percent) / 100.);
-                let secondary_basis =
-                    relative(WorkspacePaneNode::secondary_weight(ratio_percent) / 100.);
-
-                match direction {
-                    WorkspaceSplitDirection::Horizontal => div()
-                        .id(SharedString::from(format!("workspace-split-{id}")))
-                        .size_full()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex_basis(primary_basis)
-                                .min_h(px(80.))
-                                .overflow_hidden()
-                                .child(first_el),
-                        )
-                        .child(divider)
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex_basis(secondary_basis)
-                                .min_h(px(80.))
-                                .overflow_hidden()
-                                .child(second_el),
-                        )
-                        .into_any_element(),
-                    WorkspaceSplitDirection::Vertical => div()
-                        .id(SharedString::from(format!("workspace-split-{id}")))
-                        .size_full()
-                        .min_h_0()
-                        .min_w_0()
-                        .flex()
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex_basis(primary_basis)
-                                .min_w(px(120.))
-                                .overflow_hidden()
-                                .child(first_el),
-                        )
-                        .child(divider)
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex_basis(secondary_basis)
-                                .min_w(px(120.))
-                                .overflow_hidden()
-                                .child(second_el),
-                        )
-                        .into_any_element(),
-                }
+                nyaterm_workspace_gpui::split::split(
+                    id,
+                    direction,
+                    ratio_percent,
+                    first_el,
+                    divider,
+                    second_el,
+                )
             }
         }
     }
@@ -372,7 +325,7 @@ mod tests {
 
     use gpui::{
         AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render,
-        RenderImage, Styled as _, TestAppContext, VisualTestContext, Window, div, rgb,
+        RenderImage, Styled as _, TestAppContext, Window, div, rgb,
     };
     use nyaterm_core::test_support::TestTempDir;
 
@@ -452,11 +405,10 @@ mod tests {
             (Hsla::from(rgb(color)), 1.0 - (1.0 - alpha).powi(2))
         });
         let fixture_app = app.clone();
-        let (fixture, vcx) = cx.add_window_view(move |_, _| WorkspaceBackgroundFixture {
+        let (fixture, ref mut vcx) = cx.add_window_view(move |_, _| WorkspaceBackgroundFixture {
             app: fixture_app,
             stage: Stage::Empty,
         });
-        let vcx: &mut VisualTestContext = vcx;
         for stage in [
             Stage::Empty,
             Stage::Pending,

@@ -75,7 +75,16 @@ impl NyaTermApp {
         if self.terminal.selection.text.key.as_ref() == Some(&key) {
             return;
         }
-        self.terminal.selection.text.invalidate_preserving_copy();
+        if matches!(
+            self.terminal.selection.text.status,
+            TerminalSelectionTextStatus::ResolvingLine
+        ) {
+            // Resolved bounds complete the same logical request. Keep menu tokens
+            // captured while resolving valid until the user changes the selection.
+            self.terminal.selection.text.status = TerminalSelectionTextStatus::Unrequested;
+        } else {
+            self.terminal.selection.text.invalidate_preserving_copy();
+        }
         // Small selections keep the snapshot fast path. Large ranges are read only
         // on the frame worker; never rebuild the entire UI-side history here.
         let immediate = self.selected_terminal_text();
@@ -252,14 +261,14 @@ impl NyaTermApp {
             self.copy_terminal_selection_with_feedback(true, cx);
             if !matches!(
                 self.terminal.selection.text.status,
-                TerminalSelectionTextStatus::Pending
+                TerminalSelectionTextStatus::ResolvingLine | TerminalSelectionTextStatus::Pending
             ) {
                 self.terminal.selection.text.deferred_copy_completed = true;
             }
         }
     }
 
-    fn copy_terminal_selection_with_feedback(
+    pub(super) fn copy_terminal_selection_with_feedback(
         &mut self,
         feedback: bool,
         cx: &mut Context<Self>,
@@ -275,7 +284,10 @@ impl NyaTermApp {
         self.ensure_terminal_selection_text(cx);
         match &self.terminal.selection.text.status {
             TerminalSelectionTextStatus::Ready(Some(text)) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(text.clone()),
+                );
                 self.shell
                     .set_status("copied terminal selection".to_string());
                 self.terminal.menus.actions_open = false;
@@ -283,13 +295,13 @@ impl NyaTermApp {
                     self.notify_operation(
                         "copy-terminal-selection",
                         NyaNotificationKind::Success,
-                        rust_i18n::t!("common.copied").to_string(),
+                        nyaterm_i18n::t!("common.copied").to_string(),
                         cx,
                     );
                 }
                 cx.notify();
             }
-            TerminalSelectionTextStatus::Pending => {
+            TerminalSelectionTextStatus::ResolvingLine | TerminalSelectionTextStatus::Pending => {
                 let pending = &mut self.terminal.selection.text.pending_copy;
                 *pending = Some(pending.unwrap_or(false) || feedback);
             }
@@ -300,7 +312,7 @@ impl NyaTermApp {
                     self.notify_operation(
                         "copy-terminal-selection",
                         NyaNotificationKind::Error,
-                        rust_i18n::t!("common.copyFailed").to_string(),
+                        nyaterm_i18n::t!("common.copyFailed").to_string(),
                         cx,
                     );
                 }

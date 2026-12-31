@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use nyaterm_ui::{NyaPopover, NyaPopoverAlign, NyaPopoverPlacement, NyaScrollArea, radius_md};
 use std::collections::{HashMap, HashSet};
@@ -351,6 +351,32 @@ impl NyaTermApp {
                                 }))
                                 .child(ordinals.get(&key).copied().unwrap_or(index + 1).to_string())
                                 .child(t!("assets.title").to_string())
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.activate_workspace_tab(&key, cx);
+                                    app.shell.close_root_menus();
+                                    app.focus_active_workspace_surface(window, cx);
+                                })),
+                        );
+                        continue;
+                    }
+                    crate::models::WorkspaceTabId::Monitoring => {
+                        let selected = active_id.as_deref() == Some(&key);
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from("open-monitoring"))
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .gap_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .bg(rgb(if selected {
+                                    palette.hover
+                                } else {
+                                    palette.surface
+                                }))
+                                .child(ordinals.get(&key).copied().unwrap_or(index + 1).to_string())
+                                .child(t!("monitoring.title").to_string())
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     app.activate_workspace_tab(&key, cx);
                                     app.shell.close_root_menus();

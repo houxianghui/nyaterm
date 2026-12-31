@@ -10,6 +10,7 @@ use gpui::{
     prelude::*, px, rgb, rgba, svg,
 };
 use nyaterm_core::truncate_preview;
+use nyaterm_i18n::t;
 use nyaterm_remote_ops::ascend_npu::{RemoteNpu, RemoteNpuOverview, RemoteNpuProcess};
 use nyaterm_remote_ops::gpu::{RemoteGpu, RemoteGpuOverview, RemoteGpuProcess};
 use nyaterm_remote_ops::stats::{CpuCoreUsage, MemoryInfo};
@@ -19,7 +20,6 @@ use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaInputState, NyaPopover, NyaPopoverAlign, NyaPopoverPlacement,
     NyaScrollable, NyaSearchInput, NyaSelectState, NyaTooltip, radius_md,
 };
-use rust_i18n::t;
 use std::sync::Arc;
 
 mod cpu;
@@ -1194,6 +1194,7 @@ fn handle_accelerator_process_scroll(
     }
     let delta_rows = match event.delta {
         ScrollDelta::Lines(delta) => delta.y,
+        ScrollDelta::Pages(delta) => delta.y * ACCELERATOR_PROCESS_VIEWPORT_ROWS as f32,
         ScrollDelta::Pixels(delta) => {
             f32::from(delta.y)
                 / panel
@@ -1979,7 +1980,7 @@ mod tests {
                 swap_used: Some(0),
                 ..Default::default()
             }),
-            rust_i18n::t!("resourceMonitor.swapDisabled").to_string(),
+            nyaterm_i18n::t!("resourceMonitor.swapDisabled").to_string(),
         );
         assert_eq!(
             memory_swap_value(&MemoryInfo {
@@ -2163,7 +2164,7 @@ mod responsive_tests {
     fn accelerator_identifiers_wrap_at_narrow_widths_and_scale_factors() {
         let mut cx = TestAppContext::single();
         let _cleanup = TestAppCleanup::new(&cx);
-        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        let (_, ref mut vcx) = cx.add_window_view(|_, _| Host);
         for scale in [1., 1.5, 2.] {
             vcx.simulate_scale_factor_change(scale);
             for width in [
@@ -2273,7 +2274,7 @@ mod login_users_view_tests {
                         cx,
                     )
                 });
-                let (_, vcx) = cx.add_window_view(|_, _| Host {
+                let (_, ref mut vcx) = cx.add_window_view(|_, _| Host {
                     theme,
                     users,
                     detailed,

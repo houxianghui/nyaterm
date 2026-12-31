@@ -230,7 +230,7 @@ mod tests {
         cx: &mut TestAppContext,
         selected_index: Option<usize>,
         disabled: bool,
-    ) -> (&mut VisualTestContext, Rc<RefCell<Vec<usize>>>) {
+    ) -> (VisualTestContext, Rc<RefCell<Vec<usize>>>) {
         let (cx, clicks, _) = harness_with_leading_focus(cx, selected_index, disabled, false);
         (cx, clicks)
     }
@@ -241,13 +241,13 @@ mod tests {
         disabled: bool,
         with_leading_focus: bool,
     ) -> (
-        &mut VisualTestContext,
+        VisualTestContext,
         Rc<RefCell<Vec<usize>>>,
         Option<FocusHandle>,
     ) {
         cx.update(gpui_kit::init);
         let clicks = Rc::new(RefCell::new(Vec::new()));
-        let (host, cx) = cx.add_window_view({
+        let (host, mut cx) = cx.add_window_view({
             let clicks = clicks.clone();
             move |_, cx| SegmentedHarness {
                 selected_index,
@@ -257,7 +257,7 @@ mod tests {
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let leading_focus = host.read_with(cx, |host, _| host.leading_focus.clone());
+        let leading_focus = host.read_with(&cx, |host, _| host.leading_focus.clone());
         (cx, clicks, leading_focus)
     }
 
@@ -267,7 +267,7 @@ mod tests {
 
     #[gpui::test]
     fn clicking_another_item_selects_only_that_index(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, Some(0), false);
+        let (ref mut cx, clicks) = harness(cx, Some(0), false);
 
         click_second(cx);
 
@@ -276,7 +276,7 @@ mod tests {
 
     #[gpui::test]
     fn disabled_control_does_not_select_on_click(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, Some(0), true);
+        let (ref mut cx, clicks) = harness(cx, Some(0), true);
 
         click_second(cx);
 
@@ -285,7 +285,7 @@ mod tests {
 
     #[gpui::test]
     fn focused_control_supports_right_home_and_end(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, Some(0), false);
+        let (ref mut cx, clicks) = harness(cx, Some(0), false);
         cx.update(|window, cx| window.focus_next(cx));
 
         cx.simulate_keystrokes("right");
@@ -300,7 +300,7 @@ mod tests {
 
     #[gpui::test]
     fn right_follows_focus_instead_of_a_different_selected_item(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, Some(2), false);
+        let (ref mut cx, clicks) = harness(cx, Some(2), false);
         cx.update(|window, cx| window.focus_next(cx));
 
         cx.simulate_keystrokes("right");
@@ -310,7 +310,7 @@ mod tests {
 
     #[gpui::test]
     fn left_follows_actual_focus_for_middle_and_last_items(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, Some(2), false);
+        let (ref mut cx, clicks) = harness(cx, Some(2), false);
         cx.update(|window, cx| {
             window.focus_next(cx);
             window.focus_next(cx);
@@ -325,7 +325,7 @@ mod tests {
 
     #[gpui::test]
     fn left_at_the_first_item_stays_at_the_boundary(cx: &mut TestAppContext) {
-        let (cx, clicks) = harness(cx, Some(1), false);
+        let (ref mut cx, clicks) = harness(cx, Some(1), false);
         cx.update(|window, cx| window.focus_next(cx));
 
         cx.simulate_keystrokes("left left");
@@ -337,7 +337,8 @@ mod tests {
 
     #[gpui::test]
     fn home_keeps_focus_on_an_already_focused_first_item(cx: &mut TestAppContext) {
-        let (cx, clicks, leading_focus) = harness_with_leading_focus(cx, Some(2), false, true);
+        let (ref mut cx, clicks, leading_focus) =
+            harness_with_leading_focus(cx, Some(2), false, true);
         let leading_focus = leading_focus.unwrap();
         cx.update(|window, cx| {
             window.focus_next(cx);
@@ -375,9 +376,9 @@ mod tests {
         }
 
         cx.update(gpui_kit::init);
-        let (_, empty_cx) = cx.add_window_view(|_, _| EmptyHarness);
+        let (_, mut empty_cx) = cx.add_window_view(|_, _| EmptyHarness);
         empty_cx.update(|window, cx| window.draw(cx).clear(cx));
-        let (_, out_of_bounds_cx) = cx.add_window_view(|_, _| OutOfBoundsHarness);
+        let (_, mut out_of_bounds_cx) = cx.add_window_view(|_, _| OutOfBoundsHarness);
         out_of_bounds_cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }

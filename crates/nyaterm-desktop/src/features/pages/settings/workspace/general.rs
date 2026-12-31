@@ -1,9 +1,6 @@
-use crate::features::pages::settings::global_search::item as settings_search_item;
-use crate::features::pages::settings::settings_preference_rows;
-use crate::features::pages::settings::settings_preference_toggle_row;
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
-use gpui::{Context, IntoElement, SharedString, div, prelude::*};
+use gpui::{Context, IntoElement, div, prelude::*};
 use nyaterm_ui::NyaSelectOption;
 
 use crate::features::pages::settings::panel::SettingsPanel;
@@ -11,8 +8,7 @@ use crate::features::pages::settings::settings_button;
 use crate::models::HeaderStatusMode;
 
 use super::super::{
-    settings_preference_row, settings_preference_section, settings_segmented_control,
-    settings_segmented_selected_index, settings_switch,
+    settings_preference_row, settings_segmented_control, settings_segmented_selected_index,
 };
 
 const DIAGNOSTICS_LEVELS: [&str; 3] = ["warn", "info", "debug"];
@@ -21,6 +17,7 @@ const DIAGNOSTICS_RETENTION_DAYS: [u32; 4] = [3, 7, 14, 30];
 impl SettingsPanel {
     pub(in crate::features) fn general_settings_section(
         &mut self,
+        recording_quake: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let palette = self.theme_palette();
@@ -57,280 +54,184 @@ impl SettingsPanel {
         } else {
             "hidden"
         };
+        use nyaterm_settings_gpui::sections::workspace_general::{
+            GeneralAction, GeneralSlots, render,
+        };
+        let summary = self.settings.summary.clone();
+        let width = self.content_width;
+        let slots = GeneralSlots {
+            language: self
+                .settings_select_control(
+                    "settings.general.language",
+                    crate::i18n::language_options(),
+                    language_value,
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            header: self
+                .settings_select_control(
+                    "settings.general.header-status",
+                    std::iter::once(NyaSelectOption::new("hidden", t!("headerStatus.hidden")))
+                        .chain(HeaderStatusMode::ALL.into_iter().map(|mode| {
+                            NyaSelectOption::new(mode.persistence_id(), t!(mode.i18n_key()))
+                        }))
+                        .collect(),
+                    header_status_value,
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            level: settings_segmented_control(
+                "settings.general.diagnostics-level",
+                [
+                    t!("settings.logLevelWarn"),
+                    t!("settings.logLevelInfo"),
+                    t!("settings.logLevelDebug"),
+                ],
+                settings_segmented_selected_index(&DIAGNOSTICS_LEVELS, &diagnostics_level.as_str()),
+                false,
+                cx.listener(|this, index, _, cx| {
+                    let level = DIAGNOSTICS_LEVELS.get(*index).copied().unwrap_or("info");
+                    this.with_app(cx, |app, cx| {
+                        app.set_diagnostics_level(level, cx);
+                    });
+                }),
+            )
+            .into_any_element(),
+            retention: settings_segmented_control(
+                "settings.general.diagnostics-retention",
+                DIAGNOSTICS_RETENTION_DAYS
+                    .into_iter()
+                    .map(|days| format!("{days} {days_unit}")),
+                settings_segmented_selected_index(&DIAGNOSTICS_RETENTION_DAYS, &retention),
+                false,
+                cx.listener(|this, index, _, cx| {
+                    let days = DIAGNOSTICS_RETENTION_DAYS.get(*index).copied().unwrap_or(7);
+                    this.with_app(cx, |app, cx| {
+                        app.set_diagnostics_retention_days(days, cx);
+                    });
+                }),
+            )
+            .into_any_element(),
+            budget: self
+                .settings_select_control(
+                    "settings.general.diagnostics-shard-size",
+                    shard_options,
+                    self.settings
+                        .summary()
+                        .diagnostics_log_shard_bytes
+                        .to_string(),
+                    false,
+                    cx,
+                )
+                .into_any_element(),
+            quake: self.quake_mode_row(recording_quake, cx).into_any_element(),
+            connection_types: self.connection_types_preference_row(cx).into_any_element(),
+            startup: self.startup_settings_section(cx).into_any_element(),
+            data_directory: self.data_directory_section(cx).into_any_element(),
+            launch_supported: crate::platform::launch_at_login_supported(),
+        };
+        let weak = cx.weak_entity();
+        let handler = std::rc::Rc::new(move |action, cx: &mut gpui::App| {
+            let _ = weak.update(cx, |this, cx| match action {
+                GeneralAction::ToggleMinimizeToTray => {
+                    this.toggle_minimize_to_tray(cx);
+                }
+                GeneralAction::SetLaunchAtLogin => {
+                    this.set_launch_at_login(cx);
+                }
+                GeneralAction::ToggleConfirmOnClose => {
+                    this.toggle_confirm_on_close(cx);
+                }
+                GeneralAction::ToggleOpenNewConnectionAfterSave => {
+                    this.toggle_open_new_connection_after_save(cx);
+                }
+                GeneralAction::RevealLogDir => {
+                    this.reveal_log_dir(cx);
+                }
+                GeneralAction::PromptDiagnosticsExport => {
+                    this.prompt_diagnostics_export(cx);
+                }
+            });
+        });
+        let mut host = crate::features::pages::settings::panel::DesktopSettingsHost::new(self, cx);
+        render(palette, width, &summary, slots, &mut host, handler)
+    }
+}
 
-        div()
+impl SettingsPanel {
+    fn quake_mode_row(&self, recording: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::app_shell::DesktopControllerGlobal;
+        use crate::platform::global_shortcut;
+        use crate::shortcuts::format_hotkey_for_display;
+        use gpui::Focusable as _;
+
+        let value = &self.settings.summary().quake_mode_hotkey;
+        let supported = global_shortcut::supported();
+        let status = if supported {
+            match cx
+                .try_global::<DesktopControllerGlobal>()
+                .map(|controller| controller.0.read(cx).quake_shortcut_status())
+            {
+                Some(Ok(Some(keys))) => t!(
+                    "settings.quakeRegistered",
+                    keys = format_hotkey_for_display(keys)
+                ),
+                Some(Err(error)) => t!(error.message_key()),
+                _ => t!("settings.keybindingsDisabled"),
+            }
+        } else {
+            t!("settings.quakeUnsupported")
+        };
+        let label = if recording {
+            t!("settings.quakeRecord").to_string()
+        } else if value.is_empty() {
+            t!("common.edit").to_string()
+        } else {
+            format_hotkey_for_display(value)
+        };
+        let controls = div()
             .flex()
-            .flex_col()
-            .gap_6()
-            .child(settings_search_item(
-                "settings.basicPreferences",
-                settings_preference_section(
-                    palette,
-                    Some(t!("settings.basicPreferences")),
-                    None,
-                    settings_preference_rows(palette)
-                        .child(settings_search_item(
-                            "settings.language",
-                            settings_preference_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.language"),
-                                None,
-                                self.settings_select_control(
-                                    "settings.general.language",
-                                    crate::i18n::language_options(),
-                                    language_value,
-                                    false,
-                                    cx,
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .child(settings_search_item(
-                            "settings.headerStatus",
-                            settings_preference_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.headerStatus"),
-                                None,
-                                self.settings_select_control(
-                                    "settings.general.header-status",
-                                    std::iter::once(NyaSelectOption::new(
-                                        "hidden",
-                                        t!("headerStatus.hidden"),
-                                    ))
-                                    .chain(HeaderStatusMode::ALL.into_iter().map(|mode| {
-                                        NyaSelectOption::new(
-                                            mode.persistence_id(),
-                                            t!(mode.i18n_key()),
-                                        )
-                                    }))
-                                    .collect(),
-                                    header_status_value,
-                                    false,
-                                    cx,
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        )),
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .track_focus(&self.quake_focus)
+            .child(
+                settings_button(
+                    "quake-mode-record",
+                    label,
+                    cx.listener(move |panel, _, window, cx| {
+                        if recording {
+                            window.focus(&panel.focus_handle(cx), cx);
+                        } else {
+                            window.focus(&panel.quake_focus, cx);
+                        }
+                        cx.notify();
+                    }),
                 )
-                .into_any_element(),
-                cx,
-            ))
-            .child(settings_search_item(
-                "settings.windowConnectionBehavior",
-                settings_preference_section(
-                    palette,
-                    Some(t!("settings.windowConnectionBehavior")),
-                    None,
-                    settings_preference_rows(palette)
-                        .child(settings_search_item(
-                            "settings.minimizeToTray",
-                            settings_preference_toggle_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.minimizeToTray"),
-                                Some(SharedString::from(t!("settings.minimizeToTrayDesc"))),
-                                settings_switch(
-                                    palette,
-                                    "general-minimize-to-tray",
-                                    self.settings.summary().minimize_to_tray,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.toggle_minimize_to_tray(cx);
-                                    }),
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .when(crate::platform::launch_at_login_supported(), |this| {
-                            this.child(settings_search_item(
-                                "settings.launchAtLogin",
-                                settings_preference_toggle_row(
-                                    palette,
-                                    self.content_width,
-                                    t!("settings.launchAtLogin"),
-                                    None,
-                                    settings_switch(
-                                        palette,
-                                        "general-launch-at-login",
-                                        self.settings.summary().launch_at_login,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.set_launch_at_login(cx);
-                                        }),
-                                    ),
-                                )
-                                .into_any_element(),
-                                cx,
-                            ))
-                        })
-                        .child(settings_search_item(
-                            "settings.confirmOnClose",
-                            settings_preference_toggle_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.confirmOnClose"),
-                                Some(SharedString::from(t!("settings.confirmOnCloseDesc"))),
-                                settings_switch(
-                                    palette,
-                                    "general-confirm-close",
-                                    self.settings.summary().confirm_on_close,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.toggle_confirm_on_close(cx);
-                                    }),
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .child(settings_search_item(
-                            "settings.openNewConnectionAfterSave",
-                            settings_preference_toggle_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.openNewConnectionAfterSave"),
-                                None,
-                                settings_switch(
-                                    palette,
-                                    "general-open-new-connection-after-save",
-                                    self.settings.summary().open_new_connection_after_save,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.toggle_open_new_connection_after_save(cx);
-                                    }),
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .child(settings_search_item(
-                            "settings.connectionTypes",
-                            self.connection_types_preference_row(cx),
-                            cx,
-                        )),
-                )
-                .into_any_element(),
-                cx,
-            ))
-            .child(self.startup_settings_section(cx))
-            .child(self.data_directory_section(cx))
-            .child(settings_search_item(
-                "settings.diagnostics",
-                settings_preference_section(
-                    palette,
-                    Some(t!("settings.diagnostics")),
-                    None,
-                    settings_preference_rows(palette)
-                        .child(settings_search_item(
-                            "settings.logLevel",
-                            settings_preference_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.logLevel"),
-                                Some(SharedString::from(t!("settings.logLevelDesc"))),
-                                settings_segmented_control(
-                                    "settings.general.diagnostics-level",
-                                    [
-                                        t!("settings.logLevelWarn"),
-                                        t!("settings.logLevelInfo"),
-                                        t!("settings.logLevelDebug"),
-                                    ],
-                                    settings_segmented_selected_index(
-                                        &DIAGNOSTICS_LEVELS,
-                                        &diagnostics_level.as_str(),
-                                    ),
-                                    false,
-                                    cx.listener(|this, index, _, cx| {
-                                        let level = DIAGNOSTICS_LEVELS
-                                            .get(*index)
-                                            .copied()
-                                            .unwrap_or("info");
-                                        this.with_app(cx, |app, cx| {
-                                            app.set_diagnostics_level(level, cx);
-                                        });
-                                    }),
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .child(settings_search_item(
-                            "settings.logRetention",
-                            settings_preference_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.logRetention"),
-                                Some(SharedString::from(t!("settings.logRetentionDesc"))),
-                                settings_segmented_control(
-                                    "settings.general.diagnostics-retention",
-                                    DIAGNOSTICS_RETENTION_DAYS
-                                        .into_iter()
-                                        .map(|days| format!("{days} {days_unit}")),
-                                    settings_segmented_selected_index(
-                                        &DIAGNOSTICS_RETENTION_DAYS,
-                                        &retention,
-                                    ),
-                                    false,
-                                    cx.listener(|this, index, _, cx| {
-                                        let days = DIAGNOSTICS_RETENTION_DAYS
-                                            .get(*index)
-                                            .copied()
-                                            .unwrap_or(7);
-                                        this.with_app(cx, |app, cx| {
-                                            app.set_diagnostics_retention_days(days, cx);
-                                        });
-                                    }),
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .child(settings_search_item(
-                            "settings.logShardSize",
-                            settings_preference_row(
-                                palette,
-                                self.content_width,
-                                t!("settings.logShardSize"),
-                                None,
-                                self.settings_select_control(
-                                    "settings.general.diagnostics-shard-size",
-                                    shard_options,
-                                    self.settings
-                                        .summary()
-                                        .diagnostics_log_shard_bytes
-                                        .to_string(),
-                                    false,
-                                    cx,
-                                ),
-                            )
-                            .into_any_element(),
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .justify_end()
-                                .gap_2()
-                                .child(settings_button(
-                                    "general-open-logs",
-                                    t!("settings.openLogs"),
-                                    cx.listener(|this, _, _, cx| {
-                                        this.reveal_log_dir(cx);
-                                    }),
-                                ))
-                                .child(settings_button(
-                                    "general-export-diagnostics",
-                                    t!("settings.exportDiagnostics"),
-                                    cx.listener(|this, _, _, cx| {
-                                        this.prompt_diagnostics_export(cx);
-                                    }),
-                                )),
-                        ),
-                )
-                .into_any_element(),
-                cx,
-            ))
+                .disabled(!supported),
+            )
+            .when(!value.is_empty(), |row| {
+                row.child(settings_button(
+                    "quake-mode-clear",
+                    t!("settings.quakeClear"),
+                    cx.listener(|panel, _, window, cx| {
+                        window.focus(&panel.focus_handle(cx), cx);
+                        panel.with_app(cx, |app, cx| {
+                            app.settings.stage_quake_hotkey(String::new());
+                            app.save_general_settings(cx);
+                        });
+                    }),
+                ))
+            });
+        settings_preference_row(
+            self.theme_palette(),
+            self.content_width,
+            t!("settings.quakeMode"),
+            Some(format!("{} · {status}", t!("settings.quakeModeDesc")).into()),
+            controls,
+        )
+        .into_any_element()
     }
 }

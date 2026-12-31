@@ -12,12 +12,14 @@
 
 mod credentials;
 mod drive;
+mod fill;
 mod open;
 mod relay;
 mod view;
 
 pub(in crate::features) use credentials::BrowserCredentials;
 pub(in crate::features) use drive::focus_browser_chrome;
+pub(in crate::features) use fill::{FillGate, FillOutcome, FillState};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -47,14 +49,20 @@ pub(crate) const BROWSER_TAB_ICON: &str = "icons/conn/browser.svg";
 /// change, and one test that fails if it changes without the surface.
 const EMBEDDED_TAB_SURFACE: bool = true;
 
-/// How many embedded pages may stay live at the same time.
+/// How many embedded pages stay live when the setting says nothing.
 ///
 /// A live page is a WebView2 renderer process: 120–200 MB and its own message
-/// loop, an order of magnitude more than a terminal. Four is enough for a few
-/// management pages side by side, and beyond it the least recently used page is
-/// stopped rather than opened, so a user who keeps opening tabs pays in seconds
-/// of reload time instead of gigabytes.
-pub(crate) const MAX_EMBEDDED_TABS: usize = 4;
+/// loop, an order of magnitude more than a terminal. Eight covers a few
+/// management pages side by side, and beyond the budget the least recently used
+/// page is stopped rather than opened, so a user who keeps opening tabs pays in
+/// seconds of reload time instead of gigabytes.
+///
+/// This is only the fallback: the budget the user picks lives in
+/// `AppSettingsSummary::browser_max_live_tabs`, and admission is enforced by
+/// `nyaterm_browser::BrowserHelper`. The number here keeps the usage panel
+/// honest when settings cannot be read.
+#[allow(dead_code)]
+pub(crate) const DEFAULT_BROWSER_LIVE_TABS: usize = 8;
 
 /// Resident estimate for one live page, in megabytes.
 ///
@@ -104,13 +112,15 @@ pub(crate) struct BrowserTab {
     pub native: Option<nyaterm_core::plugins::native::NativeLaunch>,
     pub native_pending: bool,
     pub external_fallback_allowed: bool,
-    /// Connection name, shown until the page reports a title.
+    /// Connection name. It names the tab; the page title is only a suffix,
+    /// because a document title is whatever the page felt like saying.
     pub name: String,
     /// Address the connection opens; reload and "reset" return here.
     pub start_url: String,
     /// Address currently displayed.
     pub url: String,
-    /// Document title reported by the page, if any.
+    /// Document title reported by the page, if any. Never replaces the
+    /// connection name: it is shown after it, or not at all.
     pub title: Option<String>,
     pub helper: Option<BrowserHelper>,
     pub sync: SurfaceSync,
@@ -195,6 +205,15 @@ pub(crate) struct BrowserTab {
     /// treats an unknown command as fatal, so the policy is only sent when the
     /// capability is advertised in `Ready`.
     pub accelerator_policy_supported: bool,
+    /// Whether the running helper can write credentials into the page's own
+    /// login form (`FillLogin`). Advertised by `Ready`; an older host has no way
+    /// to run the script and would exit on the command, so the control stays
+    /// disabled instead.
+    pub login_fill_supported: bool,
+    /// The last form fill this tab ran, and whether one is running now.
+    pub fill: FillState,
+    /// Identity of the fill a result must name before it may change state.
+    pub fill_token: u64,
     /// The keymap revision last sent to the running helper. Keymap rebuilds
     /// bump the revision so a rebound shortcut reaches an already-open tab.
     pub accelerators_revision: u64,
@@ -236,6 +255,15 @@ pub(crate) struct BrowserTab {
 
 impl BrowserTab {
     fn new(name: String, start_url: String) -> Self {
+        // A connection can be saved without a name. The address still identifies
+        // the page, so the tab takes its host rather than showing a blank label.
+        let name = if name.trim().is_empty() {
+            nyaterm_core::browser::browser_url_host(&start_url)
+                .unwrap_or("Browser")
+                .to_string()
+        } else {
+            name
+        };
         Self {
             instance: uuid::Uuid::new_v4(),
             generation: 0,
@@ -280,6 +308,9 @@ impl BrowserTab {
             certificate_exception_supported: false,
             focus_release_supported: false,
             accelerator_policy_supported: false,
+            login_fill_supported: false,
+            fill: FillState::Idle,
+            fill_token: 0,
             accelerators_revision: u64::MAX,
             credentials: None,
             credentials_sent: false,
@@ -323,6 +354,14 @@ impl BrowserTab {
         self.credentials = credentials;
     }
 
+    /// Whether a page is running right now, as opposed to merely configured.
+    ///
+    /// The fill decision asks this instead of reaching for `helper` itself, so
+    /// the rule can be tested without a helper process to point at.
+    pub fn has_page(&self) -> bool {
+        self.helper.is_some() && !self.evicted
+    }
+
     /// Zoom as the factor the helper wants, `1.0` being 100%.
     pub fn zoom_factor(&self) -> f32 {
         self.zoom_milli as f32 / 1000.
@@ -338,13 +377,27 @@ impl BrowserTab {
         true
     }
 
-    /// Title for the tab strip and the window title.
-    pub fn display_title(&self) -> &str {
+    /// Label for the tab strip, the window header and the menus.
+    ///
+    /// The connection names the tab: a document title is whatever the page chose
+    /// to say, and a console that reports "Loading…" or an empty string would
+    /// leave two connections indistinguishable in the strip. The page title is
+    /// therefore only a suffix, kept for the tabs where it adds information.
+    pub fn display_title(&self) -> String {
+        match self.page_title() {
+            Some(title) => format!("{} - {}", self.name, title),
+            None => self.name.clone(),
+        }
+    }
+
+    /// The page's own document title, when it says something the connection name
+    /// does not already.
+    pub fn page_title(&self) -> Option<&str> {
         self.title
             .as_deref()
             .map(str::trim)
             .filter(|title| !title.is_empty())
-            .unwrap_or(&self.name)
+            .filter(|title| !title.eq_ignore_ascii_case(self.name.trim()))
     }
 
     /// Address an external browser should receive for this tab.
@@ -465,6 +518,28 @@ impl BrowserFeature {
         self.tabs.get_mut(id)
     }
 
+    /// Rewrites every tab label from a name source keyed by connection id.
+    ///
+    /// A tab is named after the connection that opened it, and a connection can
+    /// be renamed while its page is open. Without this the strip would keep the
+    /// name the tab was born with until the page was closed and opened again.
+    /// Returns whether any label changed, which is when the caller has a frame
+    /// to publish.
+    pub fn sync_names(&mut self, name_of: impl Fn(&str) -> Option<String>) -> bool {
+        let mut changed = false;
+        for (id, tab) in self.tabs.iter_mut() {
+            let Some(name) = name_of(id) else { continue };
+            // An empty name is a catalog gap, not a rename: the label the tab
+            // already has identifies it better than nothing would.
+            if name.trim().is_empty() || tab.name == name {
+                continue;
+            }
+            tab.name = name;
+            changed = true;
+        }
+        changed
+    }
+
     /// Takes the platform keyboard back from every page except `keep`.
     ///
     /// A press the application receives proves the keyboard belongs to the
@@ -512,7 +587,7 @@ impl BrowserFeature {
     /// Whether any tab currently needs the native child-window presentation
     /// scope. False when every tab is hidden or failed, which is what lets the
     /// scope be dropped instead of staying on top of every window.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub fn native_surface_needed(&self) -> bool {
         self.tabs
             .values()
@@ -577,6 +652,13 @@ impl BrowserFeature {
                 tab.accelerator_policy_supported = capabilities.iter().any(|capability| {
                     capability == nyaterm_browser::protocol::capability::ACCELERATOR_POLICY
                 });
+                tab.login_fill_supported = capabilities.iter().any(|capability| {
+                    capability == nyaterm_browser::protocol::capability::LOGIN_FILL
+                });
+                // A restarted helper starts with no fill in flight; an answer
+                // from the previous one would name a token this tab no longer
+                // waits for.
+                tab.fill = FillState::Idle;
                 tab.error = None;
                 true
             }
@@ -623,6 +705,9 @@ impl BrowserFeature {
                 tab.loading = true;
                 tab.error = None;
                 tab.progress = 0.15;
+                // A new document has no fill: any answer still owed belongs to
+                // the page that is going away.
+                tab.fill = FillState::Idle;
                 if !url.is_empty() {
                     tab.url = url;
                 }
@@ -694,6 +779,38 @@ impl BrowserFeature {
                 tab.find_found = Some(found);
                 true
             }
+            BrowserEvent::LoginFilled {
+                token,
+                filled_password,
+                ..
+            } => {
+                if !fill::accepts(tab, token) {
+                    return false;
+                }
+                tab.fill = FillState::Settled {
+                    outcome: if filled_password {
+                        FillOutcome::Filled
+                    } else {
+                        FillOutcome::Failed
+                    },
+                    at: Instant::now(),
+                };
+                true
+            }
+            BrowserEvent::LoginFillFailed { token, code } => {
+                if !fill::accepts(tab, token) {
+                    return false;
+                }
+                tab.fill = FillState::Settled {
+                    outcome: if code == "no_login_form" {
+                        FillOutcome::NoForm
+                    } else {
+                        FillOutcome::Failed
+                    },
+                    at: Instant::now(),
+                };
+                true
+            }
             BrowserEvent::AuthScheme { scheme } => {
                 if tab.auth_scheme.as_deref() == Some(scheme.as_str()) {
                     return false;
@@ -708,7 +825,11 @@ impl BrowserFeature {
     }
 
     /// Counts for the usage panel.
-    pub fn usage(&self) -> BrowserUsage {
+    ///
+    /// The budget is owned by the settings, so it is passed in rather than read
+    /// from a constant: the panel has to agree with the admission decision the
+    /// next launch will make.
+    pub fn usage(&self, budget: usize) -> BrowserUsage {
         let live = self
             .tabs
             .values()
@@ -718,7 +839,7 @@ impl BrowserFeature {
             open: self.tabs.len(),
             live,
             stopped: self.tabs.len().saturating_sub(live),
-            budget: MAX_EMBEDDED_TABS,
+            budget: budget.max(1),
             estimated_mb: live as u32 * TAB_FOOTPRINT_MB,
         }
     }
@@ -1073,7 +1194,7 @@ mod preserved_tests {
         assert_eq!(feature.tabs().count(), 1);
     }
     #[test]
-    fn a_page_title_wins_over_the_connection_name() {
+    fn the_connection_names_the_tab_and_the_page_title_follows_it() {
         let mut tab = tab();
         assert_eq!(tab.display_title(), "switch");
         assert!(BrowserFeature::apply_event(
@@ -1082,10 +1203,43 @@ mod preserved_tests {
                 title: "  Switch 24  ".to_string()
             }
         ));
-        assert_eq!(tab.display_title(), "Switch 24");
-        // A blank title must not blank the tab.
+        assert_eq!(tab.display_title(), "switch - Switch 24");
+        // A page that only repeats the connection name adds nothing.
+        tab.title = Some("switch".to_string());
+        assert_eq!(tab.display_title(), "switch");
+        // A blank title must not leave a dangling separator.
         tab.title = Some("   ".to_string());
         assert_eq!(tab.display_title(), "switch");
+    }
+    #[test]
+    fn an_unnamed_connection_is_named_after_its_address() {
+        let tab = BrowserTab::new(String::new(), "https://192.168.1.1/ui".to_string());
+        assert_eq!(tab.display_title(), "192.168.1.1");
+    }
+    #[test]
+    fn renaming_a_connection_reaches_an_open_tab() {
+        let mut feature = BrowserFeature::default();
+        assert!(
+            feature
+                .open("conn-1", "switch", "https://192.168.1.1/")
+                .is_some()
+        );
+        assert!(feature.sync_names(|id| (id == "conn-1").then(|| "Switch 24 console".to_string())));
+        assert_eq!(
+            feature.get("conn-1").unwrap().display_title(),
+            "Switch 24 console"
+        );
+        // The same name again is not a frame to publish.
+        assert!(
+            !feature.sync_names(|id| (id == "conn-1").then(|| "Switch 24 console".to_string()))
+        );
+        // A connection gone from the catalog keeps the name its tab already has:
+        // an empty label would identify the page worse than a stale one.
+        assert!(!feature.sync_names(|_| None));
+        assert_eq!(
+            feature.get("conn-1").unwrap().display_title(),
+            "Switch 24 console"
+        );
     }
     #[test]
     fn a_failed_load_explains_itself_and_clears_on_the_next_good_one() {
@@ -1306,11 +1460,19 @@ mod preserved_tests {
     fn usage_counts_pages_that_are_actually_running() {
         let mut feature = BrowserFeature::default();
         feature.open("a", "a", "https://example.test/");
-        let usage = feature.usage();
+        let usage = feature.usage(super::DEFAULT_BROWSER_LIVE_TABS);
         assert_eq!(usage.open, 1);
         assert_eq!(usage.live, 0, "no helper has started yet");
-        assert_eq!(usage.budget, super::MAX_EMBEDDED_TABS);
+        assert_eq!(usage.budget, super::DEFAULT_BROWSER_LIVE_TABS);
         assert!(!usage.at_budget());
+        // The panel must report whatever budget the settings hold, so lowering
+        // the setting shows the tab as over budget before the next launch.
+        assert_eq!(feature.usage(2).budget, 2);
+        assert_eq!(
+            usage.at_budget(),
+            usage.live >= usage.budget,
+            "the badge and the supervisor must agree on the same comparison"
+        );
     }
     #[test]
     fn shutdown_marks_the_feature_so_no_helper_starts_afterwards() {

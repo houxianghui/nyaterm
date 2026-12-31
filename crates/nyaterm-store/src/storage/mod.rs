@@ -29,6 +29,10 @@ mod ai_attachments;
 mod ai_history;
 mod app_settings;
 pub use app_settings::WorkspaceStartupRestore;
+mod backup_import;
+pub use backup_import::{
+    BackupImportError, BackupImportSource, prepare_backup_import as prepare_backup_import_source,
+};
 mod cloud_sync;
 mod cloud_sync_v4;
 mod command_history;
@@ -39,12 +43,17 @@ mod history_retention;
 mod keyword_highlights;
 mod known_hosts;
 pub mod maintenance;
+mod monitoring_dashboards;
 mod notes;
 mod notes_editor;
 mod portable;
 pub use portable::PreparedPortableImport;
 mod remote_file_backend;
 mod session_import;
+pub use session_import::{
+    ImportCommitReport, ImportCommitSummary, ImportOutcome, ImportOutcomeResult,
+    ImportOutcomeTarget, ImportProgress, ImportProgressPhase,
+};
 mod terminal_macros;
 mod themes;
 pub use themes::ThemeCommitOutcome;
@@ -54,6 +63,10 @@ mod window_state;
 
 use self::command_history::replace_command_history_in_txn;
 pub use self::config_backup::ConfigBackupInfo;
+pub(crate) use self::config_backup::{
+    MAX_CONFIG_BACKUP_BYTES as CONFIG_BACKUP_MAX_BYTES,
+    read_config_backup_bytes as read_bounded_config_backup, replace_file as replace_backup_file,
+};
 use self::config_backup::{
     copy_config_database, ensure_not_same_existing_file, ensure_parent_dir,
     validate_config_backup_source, write_portable_snapshot_file,
@@ -106,6 +119,7 @@ const SETTINGS_QUICK_COMMANDS: &str = "settings/doc/quick-command";
 const SETTINGS_TERMINAL_MACROS: &str = "settings/doc/terminal-macros";
 const SETTINGS_CLOUD_SYNC_STATE: &str = "settings/doc/cloud-sync-state";
 const SETTINGS_REMOTE_FILE_BACKEND_CACHE: &str = "settings/doc/file-backend-cache";
+pub(crate) const SETTINGS_MONITORING_DASHBOARDS: &str = "settings/doc/monitoring-dashboards";
 const SETTINGS_MAIN_WINDOW_STATE: &str = "settings/window_state";
 const SETTINGS_DEVICE_WINDOW_MANIFEST: &str = "settings/window_states_v2";
 const LEGACY_TEXT_CLOUD_SYNC_STATE: &str = "cloud-sync-state";
@@ -195,6 +209,8 @@ pub enum StorageError {
     Crypto(#[from] CredentialCryptoError),
     #[error("encrypted credential material exists but master key is missing")]
     MissingMasterKey,
+    #[error("the connection catalog changed while the import was being confirmed")]
+    StaleImportPlan,
     #[error("portable encryption key is missing: {path}")]
     MissingPortableKey { path: PathBuf },
     #[error("failed to create portable encryption key {path}: {source}")]
@@ -2744,6 +2760,7 @@ fn default_settings_value() -> serde_json::Value {
             "startup_restore_window_layout": true,
             "minimize_to_tray": false,
             "launch_at_login": false,
+            "quake_mode_hotkey": "",
             "confirm_on_close": true
         },
         "appearance": {

@@ -33,7 +33,7 @@ fn async_form_waits_for_save_rejects_duplicates_and_closes_on_success() {
     let app = app_with_visible_local_session(&mut cx, root.path(), "async-form");
     app.update(&mut cx, |app, cx| app.sync_component_theme(cx));
     let host = cx.new(|_| Host);
-    let (_, cx) = cx.add_window_view(move |window, cx| nya_root(host, window, cx));
+    let (_, ref mut cx) = cx.add_window_view(move |window, cx| nya_root(host, window, cx));
     let input = cx.new(|cx| NyaInputState::new(cx, "draft"));
     let completion = Rc::new(RefCell::new(None::<FormSaveCompletion>));
     let calls = Rc::new(Cell::new(0));
@@ -64,7 +64,7 @@ fn async_form_waits_for_save_rejects_duplicates_and_closes_on_success() {
             );
         });
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("enter");
     assert_eq!(calls.get(), 1);
     assert!(completion.borrow().is_none());
@@ -80,7 +80,7 @@ fn async_form_waits_for_save_rejects_duplicates_and_closes_on_success() {
     cx.update(|window, cx| assert!(window.has_active_nya_dialog(cx)));
     let failed = completion.borrow_mut().take().unwrap();
     app.update(cx, |_, cx| failed(false, cx));
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| assert!(window.has_active_nya_dialog(cx)));
     cx.simulate_keystrokes("enter");
     assert_eq!(calls.get(), 3, "failed saves must allow retry");
@@ -115,7 +115,7 @@ fn request_quit(cx: &mut VisualTestContext, app: &Entity<NyaTermApp>) {
     draw(cx);
     // The test host has no platform frame loop. Run the same one-shot
     // next-frame focus callback that the native window runs after drawing.
-    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.update(|window, cx| window.run_next_frame_callbacks(cx));
     draw(cx);
 }
 
@@ -145,11 +145,10 @@ fn quit_confirmation_cancels_and_reopens_on_cancel() {
             AppLifecycleEvent::NewWindowRequested => {}
         })
     });
-    let (_, cx) = cx.add_window_view(|window, cx| {
+    let (_, ref mut cx) = cx.add_window_view(|window, cx| {
         let host = cx.new(|_| QuitDialogHost);
         nya_root(host, window, cx)
     });
-    let cx: &mut VisualTestContext = cx;
 
     request_quit(cx, &app);
     cx.update(|window, cx| {
@@ -215,7 +214,7 @@ fn confirmation_default_focus_selects_the_requested_action_without_changing_canc
     let app = app_with_visible_local_session(&mut cx, root.path(), "confirmation-focus");
     app.update(&mut cx, |app, cx| app.sync_component_theme(cx));
     let host = cx.new(|_| Host);
-    let (_, cx) = cx.add_window_view(move |window, cx| nya_root(host, window, cx));
+    let (_, ref mut cx) = cx.add_window_view(move |window, cx| nya_root(host, window, cx));
     cx.update(|_, cx| cx.set_reduce_motion(true));
     let confirmed = Rc::new(Cell::new(0));
     let cancelled = Rc::new(Cell::new(0));

@@ -6,8 +6,8 @@ use gpui::{
     Context, FontWeight, IntoElement, SharedString, canvas, div, prelude::*, px, relative, rgb,
     rgba,
 };
+use nyaterm_i18n::t;
 use nyaterm_ui::{radius_md, radius_sm};
-use rust_i18n::t;
 
 impl NyaTermApp {
     // Keep recursion separate from chrome construction: in unoptimized Windows
@@ -26,7 +26,7 @@ impl NyaTermApp {
                 tab_ids,
             } => {
                 let active = active_tab_id.or_else(|| tab_ids.first().cloned());
-                self.render_terminal_group(id, active, corners, cx)
+                self.render_terminal_group(id, active, tab_ids.len(), corners, cx)
             }
             TerminalWindowNode::Split {
                 id,
@@ -113,6 +113,7 @@ impl NyaTermApp {
         &mut self,
         id: String,
         active: Option<String>,
+        tab_count: usize,
         corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -122,6 +123,7 @@ impl NyaTermApp {
         let content = self.terminal_group_content(
             &id,
             active,
+            tab_count,
             crate::models::WorkspaceCorners {
                 top: false,
                 ..corners
@@ -166,6 +168,7 @@ impl NyaTermApp {
         &mut self,
         group: &str,
         active: Option<String>,
+        tab_count: usize,
         corners: crate::models::WorkspaceCorners,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -192,6 +195,9 @@ impl NyaTermApp {
                     self.settings_view(cx).into_any_element()
                 }
                 crate::models::WorkspaceTabId::Assets => self.asset_workspace_tab_state(cx),
+                crate::models::WorkspaceTabId::Monitoring => {
+                    self.monitoring_workspace_tab_state(cx)
+                }
             }
         } else {
             self.empty_workspace_state(cx).into_any_element()
@@ -224,7 +230,8 @@ impl NyaTermApp {
             .can_drop(|drag, _, _| drag.is::<WorkspaceTabDragPayload>())
             .on_drag_move(cx.listener(
                 move |this, event: &gpui::DragMoveEvent<WorkspaceTabDragPayload>, _, cx| {
-                    if event.drag(cx).tab_id.is_start() {
+                    let payload = event.drag(cx);
+                    if payload.tab_id.is_start() {
                         return;
                     }
                     let b = event.bounds;
@@ -238,14 +245,22 @@ impl NyaTermApp {
                         }
                         return;
                     }
-                    let mut zone = TabDockZone::detect(
+                    let same_group = payload.source_workspace_id == this.workspace_id
+                        && payload.source_group_id.as_deref() == Some(move_id.as_str());
+                    let detect = if same_group {
+                        TabDockZone::detect_in_source_group
+                    } else {
+                        TabDockZone::detect
+                    };
+                    let mut zone = detect(
                         f32::from(p.x - b.origin.x),
                         f32::from(p.y - b.origin.y),
                         f32::from(b.size.width),
                         f32::from(b.size.height),
                     );
                     if let TabDockZone::Edge(edge) = zone
-                        && !this.terminal_group_can_split(&move_id, edge.direction())
+                        && ((same_group && tab_count == 1)
+                            || !this.terminal_group_can_split(&move_id, edge.direction()))
                     {
                         zone = TabDockZone::Center;
                     }

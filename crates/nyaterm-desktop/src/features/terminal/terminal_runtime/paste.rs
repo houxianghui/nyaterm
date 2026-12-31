@@ -4,9 +4,9 @@ use nyaterm_core::completion::types::supports_full_command_fill;
 use nyaterm_core::terminal::editing::{EditIntent, plan_edit};
 use nyaterm_core::terminal::input_tracker::apply_terminal_input_data_in_place;
 use nyaterm_core::terminal_input_fanout_status;
+use nyaterm_i18n::t;
 use nyaterm_transport::SessionKind;
 use nyaterm_ui::{NyaDocumentEditorEvent, NyaDocumentEditorState};
-use rust_i18n::t;
 use std::time::Instant;
 
 use crate::features::NyaTermApp;
@@ -31,7 +31,7 @@ impl NyaTermApp {
         {
             return;
         }
-        let clipboard = cx.read_from_clipboard();
+        let clipboard = cx.read_clipboard(gpui::ClipboardKind::Standard);
         let entries = clipboard
             .as_ref()
             .map(|item| item.entries())
@@ -165,6 +165,80 @@ impl NyaTermApp {
         cx.notify();
     }
 
+    /// Read live session evidence only. Clearing a recovery barrier is a separate user action.
+    pub(in crate::features) fn check_ai_terminal(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> (nyaterm_ui::notification::NyaNotificationKind, String) {
+        use nyaterm_core::models::connection::AiExecutionProfile;
+        use nyaterm_ui::notification::NyaNotificationKind::{Success, Warning};
+        if self.session.session_info(id).is_none() || self.session.is_disconnected(id) {
+            return (Warning, t!("terminal.sessionDisconnected").to_string());
+        }
+        self.reconcile_shell_editing(id, cx);
+        let runs = &self.mcp.capabilities.terminal_executions;
+        if runs.recovery_required(id) {
+            return (Warning, t!("ai.checkPrompt").to_string());
+        }
+        if runs.busy(id) || self.script_owns_terminal(id) || self.terminal.has_unsubmitted_input(id)
+        {
+            return (Warning, t!("ai.terminalBusy").to_string());
+        }
+        if self.session.active_id() != Some(id)
+            || self.active_terminal_input_blocked()
+            || self.active_terminal_uses_alternate_screen()
+            || self.is_credential_prompt_input_mode()
+            || !self
+                .terminal
+                .editing
+                .sessions
+                .get(id)
+                .is_some_and(|state| state.allows_editing())
+            || self.ai_execution_profile_for_session(id) == AiExecutionProfile::Disabled
+        {
+            return (Warning, t!("ai.checkPrompt").to_string());
+        }
+        (Success, t!("ai.checkPassed").to_string())
+    }
+
+    /// Use the same instance and edit-version checks as history fill. Never append Enter.
+    pub(in crate::features) fn fill_ai_code(
+        &mut self,
+        id: &str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = text.trim_end_matches(['\n', '\r']);
+        if text.trim().is_empty() || self.terminal.has_unsubmitted_input(id) {
+            return false;
+        }
+        let context = self.history_paste_context(id, cx);
+        let Ok(snapshot) = self.validate_history_paste_input(&context, cx) else {
+            return false;
+        };
+        if self.terminal.has_unsubmitted_input(id) {
+            return false;
+        }
+        self.dismiss_command_suggestions(cx);
+        if text.chars().any(char::is_control) {
+            // Never feed escape sequences or control keys to a terminal from model output.
+            let safe = text
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
+                .collect();
+            self.open_multi_line_paste_review(safe, window, cx);
+            self.terminal.paste.history = Some(context);
+            return true;
+        }
+        if !self.send_reviewed_terminal_command(id, snapshot, text, false, cx) {
+            return false;
+        }
+        self.focus_active_workspace_surface(window, cx);
+        true
+    }
+
     pub(in crate::features) fn preview_history_command(
         &mut self,
         session_id: &str,
@@ -225,7 +299,10 @@ impl NyaTermApp {
         if !self.security.screen_locked()
             && let Some(text) = self.multi_line_paste_text(cx)
         {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(text),
+            );
         }
     }
 
@@ -899,7 +976,7 @@ mod tests {
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, dir.path(), "session-a");
         let host_app = app.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
+        let (_, ref mut cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
 
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -959,7 +1036,7 @@ mod tests {
             .set_read_timeout(Some(std::time::Duration::from_secs(3)))
             .unwrap();
         let host_app = app.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
+        let (_, ref mut cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
 
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -1007,7 +1084,7 @@ mod tests {
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, dir.path(), "session-a");
         let host_app = app.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
+        let (_, ref mut cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
 
         for action in ["cancel", "direct", "line-by-line"] {
             cx.update(|window, cx| {
@@ -1047,7 +1124,7 @@ mod tests {
         let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, dir.path(), "session-a");
         let host_app = app.clone();
-        let (_, cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
+        let (_, ref mut cx) = cx.add_window_view(move |_, _| FocusHost { app: host_app });
         cx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.paste_terminal_text("first\nsecond".into(), window, cx);

@@ -4,7 +4,7 @@ use nyaterm_core::{
     RecordingMode, SshAgentEndpoint, SshAgentForwardingPolicy, SshProfile, SshTerminalType,
     resolve_ssh_terminal_type,
 };
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 pub fn password_auth_choices_with_none_label(
     selected: &str,
@@ -283,6 +283,7 @@ pub fn recording_mode_choices(mode: RecordingMode) -> Vec<ConnectionEditorChoice
     [
         ("transcript", t!("dialog.recordingModeTranscript")),
         ("raw", t!("dialog.recordingModeRaw")),
+        ("asciicast", "Asciicast".into()),
     ]
     .into_iter()
     .map(|(value, label)| {
@@ -291,7 +292,9 @@ pub fn recording_mode_choices(mode: RecordingMode) -> Vec<ConnectionEditorChoice
             label,
             matches!(
                 (mode, value),
-                (RecordingMode::Transcript, "transcript") | (RecordingMode::Raw, "raw")
+                (RecordingMode::Transcript, "transcript")
+                    | (RecordingMode::Raw, "raw")
+                    | (RecordingMode::Asciicast, "asciicast")
             ),
         )
     })
@@ -633,7 +636,7 @@ mod tests {
         assert!(choices[1].selected);
         assert_eq!(
             choices[1].label.as_str(),
-            rust_i18n::t!("dialog.password").as_ref()
+            nyaterm_i18n::t!("dialog.password").as_ref()
         );
 
         let unnamed = password_auth_choices_with_none_label("password", false, None);

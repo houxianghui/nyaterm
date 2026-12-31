@@ -31,11 +31,11 @@ use gpui::{
 use jobs::{Jobs, Lane, Ticket};
 use nyaterm_core::SecretString;
 use nyaterm_executor::blocking::{BlockingJobScheduler, JobCancellationHandle};
+use nyaterm_i18n::t;
 use nyaterm_remote_ops::host::{Elevation, HostOs, HostTarget, looks_like_permission_error};
 use nyaterm_remote_ops::ports::{PortEntry, PortsSnapshot, ProcessDetails};
 use nyaterm_remote_ops::services::{ServiceAction, ServiceBackend, ServiceEntry, ServicesSnapshot};
 use nyaterm_ui::{NyaInputEvent, NyaInputKind, NyaInputState, NyaSelectEvent, NyaSelectState};
-use rust_i18n::t;
 use state::{PortRow, PortsView, ServicesView, derive_ports, derive_services};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -910,7 +910,10 @@ impl HostToolsPanel {
     }
 
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text),
+        );
         self.status = Some((t!("hostTools.copied").to_string().into(), false));
         cx.notify();
     }

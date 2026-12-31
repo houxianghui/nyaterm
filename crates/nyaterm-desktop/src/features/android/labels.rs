@@ -2,7 +2,7 @@
 use nyaterm_android::adb::client::DeviceStatus;
 use nyaterm_android::error::AdbError;
 use nyaterm_core::models::android::AndroidScreenValidationError;
-use rust_i18n::t;
+use nyaterm_i18n::t;
 use std::borrow::Cow;
 
 pub(in crate::features) fn device_status_label(status: DeviceStatus) -> Cow<'static, str> {
@@ -446,10 +446,13 @@ mod tests {
             let error = anyhow::Error::new(error).context(AdbFileError);
             assert_ne!(
                 file_error_message(&error),
-                rust_i18n::t!("android.errors.fileOperationFailed")
+                nyaterm_i18n::t!("android.errors.fileOperationFailed")
             );
-            for locale in ["zh-CN", "zh-TW", "en", "ja", "ko", "fr", "pt-BR"] {
-                let message = rust_i18n::t!(key, locale = locale);
+            for locale in nyaterm_i18n::available_locales()
+                .iter()
+                .map(|id| id.as_ref())
+            {
+                let message = nyaterm_i18n::t!(key, locale = locale);
                 assert!(!message.is_empty());
                 assert_ne!(message, key);
                 assert!(!message.contains("%{"));
@@ -487,8 +490,11 @@ mod tests {
                 .context(AdbFileError);
             assert_eq!(super::file_error_code(&error), policy.code());
             assert!(!file_error_message(&error).contains("private"));
-            for locale in ["zh-CN", "zh-TW", "en", "ja", "ko", "fr", "pt-BR"] {
-                assert_ne!(rust_i18n::t!(key, locale = locale), key);
+            for locale in nyaterm_i18n::available_locales()
+                .iter()
+                .map(|id| id.as_ref())
+            {
+                assert_ne!(nyaterm_i18n::t!(key, locale = locale), key);
             }
         }
     }

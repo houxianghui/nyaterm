@@ -25,11 +25,11 @@ use super::{
 use nyaterm_core::models::workspace_manifest::DeviceWindowManifest;
 use nyaterm_core::{
     AppSettingsSummary, CredentialCrypto, DEFAULT_RECORDING_PATH_TEMPLATE,
-    DEFAULT_TERMINAL_TIMESTAMP_FORMAT, ExistingFileBehavior, FileManagerUiSettings,
-    InternalEditorDisplay, RecordingMode, RecordingRotationPolicy, SearchEngineConfig,
-    TerminalRightClickAction, TransferBrowserViewMode, WorkspaceId, WorkspaceRestoreManifest,
-    WorkspaceRestoreState, WorkspaceSessionState, WorkspaceUiState, default_panel_open_mode,
-    default_search_engines, normalize_panel_open_mode,
+    DEFAULT_TERMINAL_TIMESTAMP_FORMAT, ExistingFileBehavior, FileExplorerTypingMode,
+    FileManagerUiSettings, InternalEditorDisplay, RecordingMode, RecordingRotationPolicy,
+    SearchEngineConfig, TerminalRightClickAction, TransferBrowserViewMode, WorkspaceId,
+    WorkspaceRestoreManifest, WorkspaceRestoreState, WorkspaceSessionState, WorkspaceUiState,
+    default_panel_open_mode, default_search_engines, normalize_panel_open_mode,
 };
 
 /// Read-only provenance for startup; never serialized into user settings.
@@ -472,6 +472,11 @@ impl ConnectionStore {
                 &["ui", "file_explorer_view_mode"],
                 "list",
             )),
+            ui_file_explorer_typing_mode: FileExplorerTypingMode::from_compat_value(&json_string(
+                &value,
+                &["ui", "file_explorer_typing_mode"],
+                "search",
+            )),
             ui_file_explorer_auto_sync_cwd_connection_ids: json_string_vec(
                 &value,
                 &["ui", "file_explorer_auto_sync_cwd_connection_ids"],
@@ -612,6 +617,12 @@ impl ConnectionStore {
                 &["interaction", "disable_alternate_screen"],
                 false,
             ),
+            interaction_page_scroll_overlap_lines:
+                nyaterm_core::models::settings::normalize_page_scroll_overlap_lines(json_u32(
+                    &value,
+                    &["interaction", "page_scroll_overlap_lines"],
+                    nyaterm_core::models::settings::DEFAULT_PAGE_SCROLL_OVERLAP_LINES,
+                )),
             interaction_terminal_zoom_enabled: json_bool(
                 &value,
                 &["interaction", "terminal_zoom_enabled"],
@@ -806,6 +817,7 @@ impl ConnectionStore {
             ),
             minimize_to_tray: json_bool(&value, &["general", "minimize_to_tray"], false),
             launch_at_login: json_bool(&value, &["general", "launch_at_login"], false),
+            quake_mode_hotkey: json_string(&value, &["general", "quake_mode_hotkey"], ""),
             confirm_on_close: json_bool(&value, &["general", "confirm_on_close"], true),
             action_layouts: json_path(&value, &["general", "action_layouts"])
                 .cloned()
@@ -821,6 +833,16 @@ impl ConnectionStore {
                 &value,
                 &["general", "open_new_connection_after_save"],
                 false,
+            ),
+            // Missing in older configs: the shipped default is what a user who
+            // never touched the setting should get.
+            browser_max_live_tabs: nyaterm_core::models::settings::normalize_browser_max_live_tabs(
+                json_u16(
+                    &value,
+                    &["browser", "max_live_tabs"],
+                    u16::from(nyaterm_core::models::settings::DEFAULT_BROWSER_MAX_LIVE_TABS),
+                )
+                .min(u16::from(u8::MAX)) as u8,
             ),
             enable_screen_lock: json_bool(
                 &value,
@@ -1133,6 +1155,14 @@ impl ConnectionStore {
             &["ui", "file_explorer_view_mode"],
             settings
                 .ui_file_explorer_view_mode
+                .compat_value()
+                .to_string(),
+        );
+        set_nested_json_string(
+            &mut value,
+            &["ui", "file_explorer_typing_mode"],
+            settings
+                .ui_file_explorer_typing_mode
                 .compat_value()
                 .to_string(),
         );
@@ -1939,6 +1969,15 @@ impl ConnectionStore {
         );
         set_nested_json_value(
             &mut value,
+            &["interaction", "page_scroll_overlap_lines"],
+            serde_json::Value::from(
+                nyaterm_core::models::settings::normalize_page_scroll_overlap_lines(
+                    settings.interaction_page_scroll_overlap_lines,
+                ),
+            ),
+        );
+        set_nested_json_value(
+            &mut value,
             &["interaction", "terminal_zoom_enabled"],
             serde_json::Value::Bool(settings.interaction_terminal_zoom_enabled),
         );
@@ -2045,6 +2084,11 @@ impl ConnectionStore {
             &["general", "launch_at_login"],
             serde_json::Value::Bool(settings.launch_at_login),
         );
+        set_nested_json_string(
+            &mut value,
+            &["general", "quake_mode_hotkey"],
+            settings.quake_mode_hotkey.trim().to_string(),
+        );
         set_nested_json_value(
             &mut value,
             &["general", "confirm_on_close"],
@@ -2075,6 +2119,18 @@ impl ConnectionStore {
             &mut value,
             &["general", "connection_type_layout"],
             serde_json::to_value(&settings.connection_type_layout)?,
+        );
+        // Embedded browser live pages. A user-chosen budget must survive the
+        // round trip, so it is written here (general settings) instead of being
+        // derived at launch time.
+        set_nested_json_value(
+            &mut value,
+            &["browser", "max_live_tabs"],
+            serde_json::Value::from(
+                nyaterm_core::models::settings::normalize_browser_max_live_tabs(
+                    settings.browser_max_live_tabs,
+                ),
+            ),
         );
         // UI language lives under ui.language (Tauri UiConfig.language).
         // Persist the caller's id verbatim instead of whitelisting a few locales:
@@ -2900,6 +2956,7 @@ fn normalize_recording_path_template(template: &str) -> String {
 fn load_recording_mode(value: &serde_json::Value) -> RecordingMode {
     match json_string(value, &["recording", "default_mode"], "transcript").as_str() {
         "raw" => RecordingMode::Raw,
+        "asciicast" => RecordingMode::Asciicast,
         _ => RecordingMode::Transcript,
     }
 }
@@ -2908,6 +2965,7 @@ fn recording_mode_value(mode: RecordingMode) -> &'static str {
     match mode {
         RecordingMode::Transcript => "transcript",
         RecordingMode::Raw => "raw",
+        RecordingMode::Asciicast => "asciicast",
     }
 }
 
@@ -2967,11 +3025,9 @@ fn normalize_host_key_policy(policy: &str) -> String {
 }
 
 fn normalize_interaction_encoding(encoding: &str) -> String {
-    if encoding.eq_ignore_ascii_case("gbk") {
-        "GBK".to_string()
-    } else {
-        "UTF-8".to_string()
-    }
+    nyaterm_core::character_encoding::CharacterEncoding::parse(encoding)
+        .map(|encoding| encoding.label().to_string())
+        .unwrap_or_else(|_| "UTF-8".to_string())
 }
 
 fn normalize_quick_cmd_sort_mode(value: &str) -> String {
@@ -3394,5 +3450,44 @@ mod local_shell_tests {
         let cleared = restored.save_terminal_settings(&settings).unwrap();
         assert!(cleared.default_local_shell.is_empty());
         assert!(cleared.default_local_shell_args.is_empty());
+    }
+
+    #[test]
+    fn browser_live_tabs_default_to_eight_and_round_trip_through_general_settings() {
+        let dir = TestTempDir::new("nyaterm-browser-tabs");
+        let store = ConnectionStore::open(dir.path()).unwrap();
+        // A config written before the setting existed must read the shipped
+        // default rather than one or an unbounded value.
+        store
+            .save_settings_value(&serde_json::json!({"general":{"future":1}}))
+            .unwrap();
+        let mut settings = store.load_app_settings_summary().unwrap();
+        assert_eq!(settings.browser_max_live_tabs, 8);
+
+        settings.browser_max_live_tabs = 3;
+        let saved = store.save_general_settings(&settings).unwrap();
+        assert_eq!(saved.browser_max_live_tabs, 3);
+        assert_eq!(
+            store.load_settings_value().unwrap()["browser"]["max_live_tabs"],
+            serde_json::json!(3)
+        );
+
+        // Out-of-range values are normalised at the boundary, not stored.
+        settings.browser_max_live_tabs = 99;
+        assert_eq!(
+            store
+                .save_general_settings(&settings)
+                .unwrap()
+                .browser_max_live_tabs,
+            16
+        );
+        settings.browser_max_live_tabs = 0;
+        assert_eq!(
+            store
+                .save_general_settings(&settings)
+                .unwrap()
+                .browser_max_live_tabs,
+            1
+        );
     }
 }

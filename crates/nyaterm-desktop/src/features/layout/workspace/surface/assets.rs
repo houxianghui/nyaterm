@@ -11,12 +11,12 @@ use nyaterm_core::{
     format_asset_address, format_asset_card_address, format_asset_port, format_bytes,
     format_cpu_summary, format_disk_summary,
 };
+use nyaterm_i18n::t;
 use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaCheckbox, NyaContextMenu, NyaHorizontalScrollbar,
     NyaIconButton, NyaScrollable, NyaSearchInput, NyaSelect, NyaUniformListScrollbar, ThemePalette,
     radius_md, radius_sm,
 };
-use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::assets::{
@@ -574,12 +574,13 @@ impl NyaTermApp {
         let content = match mode {
             StartWorkspaceMode::Workbench => self.workbench_workspace_state(cx).into_any_element(),
             StartWorkspaceMode::Assets => self.asset_workspace_state(cx),
+            StartWorkspaceMode::Monitoring => self.monitoring_empty_workspace_state(cx),
         };
         let palette = self.theme_palette();
         // Asset controls and text use the application palette, including their background.
         let background = match mode {
             StartWorkspaceMode::Workbench => self.terminal_theme_palette().terminal_bg,
-            StartWorkspaceMode::Assets => palette.bg,
+            StartWorkspaceMode::Assets | StartWorkspaceMode::Monitoring => palette.bg,
         };
         div()
             .id("empty-workspace-tab-drop")
@@ -593,7 +594,9 @@ impl NyaTermApp {
             .overflow_hidden()
             .bg(match mode {
                 StartWorkspaceMode::Workbench => self.shell_terminal_surface_color(background),
-                StartWorkspaceMode::Assets => self.shell_surface_color(background),
+                StartWorkspaceMode::Assets | StartWorkspaceMode::Monitoring => {
+                    self.shell_surface_color(background)
+                }
             })
             // Empty workspaces hide the tab strip, so the surface must receive
             // tab drops before the outside-release fallback creates a window.
@@ -640,6 +643,11 @@ impl NyaTermApp {
                             .child(self.start_workspace_mode_button(
                                 StartWorkspaceMode::Assets,
                                 t!("assets.assets"),
+                                cx,
+                            ))
+                            .child(self.start_workspace_mode_button(
+                                StartWorkspaceMode::Monitoring,
+                                t!("monitoring.title"),
                                 cx,
                             )),
                     ),

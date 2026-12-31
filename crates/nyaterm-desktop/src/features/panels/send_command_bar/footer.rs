@@ -1,8 +1,8 @@
 use gpui::{Context, Focusable as _, IntoElement, div, prelude::*, px, rgb};
+use nyaterm_i18n::t;
 use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaCheckbox, NyaDropdownMenu, NyaMenuItem, NyaTooltip,
 };
-use rust_i18n::t;
 
 use super::super::send_command_compact_tip;
 use super::state::{SendCommandBarViewState, SendCommandDensity};
@@ -88,7 +88,10 @@ impl NyaTermApp {
                         if this.send_command.active_id() != tab_id {
                             return;
                         }
-                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        if let Some(text) = cx
+                            .read_clipboard(gpui::ClipboardKind::Standard)
+                            .and_then(|item| item.text())
+                        {
                             hex.update(cx, |hex, cx| hex.insert_bytes(text.as_bytes(), cx));
                         }
                         window.focus(&hex.read(cx).focus_handle(cx), cx);

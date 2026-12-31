@@ -2,11 +2,10 @@
 
 use std::borrow::Cow;
 
-use crate::catalog::CANONICAL_LOCALES;
+use crate::registry::CANONICAL_LOCALES;
 
-/// The catalog id every unrecognised language falls back to. Matches the
-/// `fallback` passed to `rust_i18n::i18n!` in the crate root.
-const FALLBACK_LOCALE: &str = "en";
+/// The default catalog for unrecognised languages and missing translations.
+pub(crate) const FALLBACK_LOCALE: &str = "en";
 
 /// The single simplified-Chinese catalog. Several legacy ids map onto it.
 const SIMPLIFIED_CHINESE_LOCALE: &str = "zh-CN";
@@ -29,7 +28,7 @@ const BRAZILIAN_PORTUGUESE_LOCALE: &str = "pt-BR";
 /// * `zh-Hans` / `zh-CN` / `zh-SG` / bare `zh` -> `zh-CN`
 /// * `zh-Hant` / `zh-TW` / `zh-HK` / `zh-MO` -> `zh-TW`
 /// * `pt` / `pt-*` -> `pt-BR` (only Brazilian Portuguese ships a catalog)
-/// * `en-*` -> `en`, `ja-*` -> `ja`, `ko-*` -> `ko`, `fr-*` -> `fr`
+/// * `en-*` -> `en`, `ja-*` -> `ja`, `ko-*` -> `ko`, `fr-*` -> `fr`, `ru-*` -> `ru`
 /// * anything else -> `en`
 pub fn normalize_locale(language: &str) -> Cow<'static, str> {
     canonical_locale(language).unwrap_or(Cow::Borrowed(FALLBACK_LOCALE))
@@ -122,7 +121,7 @@ pub(crate) fn detect_locale_from_list<S: AsRef<str>>(
         .unwrap_or_else(|| FALLBACK_LOCALE.to_string())
 }
 
-/// Point rust-i18n's process-wide locale at the stored UI language.
+/// Point the process-wide rust-i18n locale state at the stored UI language.
 ///
 /// The persisted setting stays authoritative; this is a write-through projection of
 /// it, so it must be called from every writer of that setting. `rust_i18n`'s locale
@@ -132,30 +131,23 @@ pub fn apply_locale(language: &str) {
     rust_i18n::set_locale(&normalize_locale(language));
 }
 
+/// Return the currently active process-wide locale id.
+pub fn current_locale() -> String {
+    rust_i18n::locale().to_string()
+}
+
 /// The locales NyaTerm ships a catalog for, in a stable, authoritative order.
-///
-/// Order is fixed by the shared catalog registry rather than by
-/// `rust_i18n::available_locales!()`, whose ordering is unspecified. Only ids
-/// that rust-i18n has actually loaded a catalog for are returned, so a canonical
-/// id whose `<id>.json` is not yet shipped is skipped instead of surfacing an
-/// unresolvable entry in the pickers.
 pub fn available_locales() -> Vec<Cow<'static, str>> {
-    let loaded = rust_i18n::available_locales!();
     CANONICAL_LOCALES
         .iter()
         .copied()
-        .filter(|canonical| {
-            loaded
-                .iter()
-                .any(|locale| locale.eq_ignore_ascii_case(canonical))
-        })
         .map(Cow::Borrowed)
         .collect()
 }
 
 /// A locale's name in its own language, for the language pickers.
 pub fn locale_display_name(locale: &str) -> Cow<'static, str> {
-    rust_i18n::t!("language.name", locale = locale)
+    crate::tr_locale_static(locale, "language.name")
 }
 
 fn is_simplified_chinese(lower: &str) -> bool {

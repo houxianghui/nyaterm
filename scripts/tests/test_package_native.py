@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import struct
 import tarfile
+import tomllib
 from contextlib import contextmanager
 import sys
 import tempfile
@@ -125,6 +126,26 @@ class PackageNativeTests(unittest.TestCase):
                 subprocess.run(["sh", str(script), "configure"], check=True)
                 self.assertEqual(unrelated.stat().st_mode & 0o777, 0o600)
 
+    def test_release_uses_compressed_catalog_and_configurable_desktop_codegen(self) -> None:
+        manifest = tomllib.loads((package_native.ROOT_DIR / "Cargo.toml").read_text(encoding="utf-8"))
+        profiles = manifest["profile"]["release"]["package"]
+        override = ("--config", "profile.release.package.nyaterm-desktop.codegen-units=1")
+        for target in package_native.TARGETS:
+            with (self.subTest(target=target),
+                  mock.patch.object(package_native, "release_binary_path", return_value=Path(__file__)),
+                  mock.patch.object(package_native, "run") as run,
+                  mock.patch.dict(package_native.os.environ, {}, clear=False)):
+                package_native.build_application(target)
+                command = run.call_args.args[0]
+                self.assertNotIn(override[0], command)
+
+        with (mock.patch.object(package_native, "release_binary_path", return_value=Path(__file__)),
+              mock.patch.object(package_native, "run") as run,
+              mock.patch.dict(package_native.os.environ, {"NYATERM_DESKTOP_CODEGEN_UNITS": "1"}, clear=False)):
+            package_native.build_application("x86_64-pc-windows-msvc")
+            command = run.call_args.args[0]
+            self.assertIn(override, list(zip(command, command[1:])))
+
     def test_windows_release_builds_use_one_static_crt_and_preserve_existing_flags(self) -> None:
         for target in ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu"):
             for existing in ({"RUSTFLAGS": "-C debuginfo=1"}, {"CARGO_ENCODED_RUSTFLAGS": "-C\x1fdebuginfo=1"}):
@@ -141,6 +162,28 @@ class PackageNativeTests(unittest.TestCase):
                                          "-C\x1fdebuginfo=1\x1f-C\x1ftarget-feature=+crt-static")
                     else:
                         self.assertEqual(environment["NYATERM_COMPONENT_TARGET"], target)
+
+    def test_application_build_compiles_app_and_helpers_in_one_cargo_invocation(self) -> None:
+        target = "x86_64-apple-darwin"
+        names = ("nyaterm", *package_native.helper_bins(target))
+        binaries = {name: Path(tempfile.gettempdir()) / f"{name}-release-fixture" for name in names}
+        for path in binaries.values():
+            path.write_bytes(b"fixture")
+        self.addCleanup(lambda: [path.unlink(missing_ok=True) for path in binaries.values()])
+        with (
+            mock.patch.dict(package_native.os.environ, {"NYATERM_CARGO_TIMINGS": "1"}, clear=False),
+            mock.patch.object(package_native, "release_binary_path", side_effect=lambda _, name: binaries[name]),
+            mock.patch.object(package_native, "run") as run,
+        ):
+            result = package_native.build_application(target)
+        self.assertEqual(result, binaries["nyaterm"])
+        self.assertEqual(run.call_count, 1)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:6], ["cargo", "build", "--release", "--target", target, "--locked"])
+        self.assertTrue(command[-1] == "--timings")
+        for name in names:
+            self.assertIn(("--bin", name), list(zip(command, command[1:])))
+            self.assertIn("-p", command)
 
     def test_portable_packages_match_shared_contract_for_both_architectures(self) -> None:
         for target in ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):

@@ -246,6 +246,10 @@ impl NyaTermApp {
             return;
         };
 
+        if let Some(field) = id.strip_prefix("trigger.") {
+            self.apply_trigger_select(field, value, cx);
+            return;
+        }
         if let Some(field) = id.strip_prefix("script.") {
             self.apply_script_select(field, value, cx);
             return;
@@ -352,6 +356,50 @@ impl NyaTermApp {
                 .find(|kind| kind.persistence_id() == value)
             {
                 self.set_connection_editor_kind(kind, cx);
+            }
+            return;
+        }
+
+        if let Some(rest) = id.strip_prefix("connection-editor-post-login-step-") {
+            let mut parts = rest.split('-');
+            if let (Ok(step_index), Some("candidate"), Ok(candidate_index), Some(target)) = (
+                parts.next().unwrap_or_default().parse::<usize>(),
+                parts.next(),
+                parts.next().unwrap_or_default().parse::<usize>(),
+                parts.next(),
+            ) {
+                match target {
+                    "match" => {
+                        let mode = match value {
+                            "regex" => nyaterm_core::PostLoginMatchMode::Regex,
+                            "immediate" => nyaterm_core::PostLoginMatchMode::Immediate,
+                            _ => nyaterm_core::PostLoginMatchMode::Text,
+                        };
+                        self.set_connection_editor_post_login_candidate_mode(
+                            step_index,
+                            candidate_index,
+                            mode,
+                            cx,
+                        );
+                    }
+                    "kind" => {
+                        self.set_connection_editor_post_login_send_kind(
+                            step_index,
+                            candidate_index,
+                            value,
+                            cx,
+                        );
+                    }
+                    "credential" => {
+                        self.set_connection_editor_post_login_credential(
+                            step_index,
+                            candidate_index,
+                            value,
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -525,6 +573,7 @@ impl NyaTermApp {
                 ),
             "settings.recording.default-mode" => match value {
                 "raw" => self.set_recording_default_mode(RecordingMode::Raw, cx),
+                "asciicast" => self.set_recording_default_mode(RecordingMode::Asciicast, cx),
                 _ => self.set_recording_default_mode(RecordingMode::Transcript, cx),
             },
             "settings.recording.rotation" => match value {
@@ -605,6 +654,10 @@ impl NyaTermApp {
             "ai-proxy-mode" | "ai-proxy-protocol" => {
                 self.ai.set_proxy_selection(id, value);
                 cx.notify();
+            }
+            "ai-send-shortcut" => {
+                self.ai.set_send_with_modifier(value == "modifier");
+                self.persist_ai_settings_now(cx);
             }
             "ai-smart-risk" => {
                 let risk = match value {

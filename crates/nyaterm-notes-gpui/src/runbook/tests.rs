@@ -32,8 +32,13 @@ fn execution_context_is_hidden_for_prose_and_non_executable_examples() {
     }
 }
 
+fn preload_catalog() {
+    nyaterm_i18n::preload().expect("catalog");
+}
+
 #[gpui::test]
 fn unavailable_default_keeps_temporary_run_and_insert_actions(cx: &mut TestAppContext) {
+    preload_catalog();
     cx.update(nyaterm_ui::init_components);
     let fixture = cx.new(|cx| CodeFixture {
         text: NyaTextState::new(NyaTextFormat::Markdown, "", cx),
@@ -42,7 +47,7 @@ fn unavailable_default_keeps_temporary_run_and_insert_actions(cx: &mut TestAppCo
         view: RunbookView::default(),
         handler: Arc::new(|_, _, _| {}),
     });
-    let (_, vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
+    let (_, ref mut vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
     let actions = Arc::new(Mutex::new(Vec::new()));
     let received = actions.clone();
     let handler: RunbookHandler = Arc::new(move |action, _, _| {
@@ -132,6 +137,7 @@ impl Render for CodeFixture {
 
 #[gpui::test]
 fn code_actions_have_their_own_lane_at_narrow_and_wide_widths(cx: &mut TestAppContext) {
+    preload_catalog();
     cx.update(nyaterm_ui::init_components);
     let fixture = cx.new(|cx| CodeFixture {
         text: NyaTextState::new(
@@ -144,7 +150,7 @@ fn code_actions_have_their_own_lane_at_narrow_and_wide_widths(cx: &mut TestAppCo
         view: RunbookView::default(),
         handler: Arc::new(|_, _, _| {}),
     });
-    let (_, vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
+    let (_, ref mut vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
     for (width, theme) in [(240., "github-dark"), (640., "github-light")] {
         fixture.update(vcx, |f, cx| {
             f.width = width;
@@ -174,6 +180,7 @@ fn code_actions_have_their_own_lane_at_narrow_and_wide_widths(cx: &mut TestAppCo
 
 #[gpui::test]
 fn command_icons_execute_exact_groups_and_body_selection_never_runs(cx: &mut TestAppContext) {
+    preload_catalog();
     cx.update(nyaterm_ui::init_components);
     let sent = Arc::new(Mutex::new(Vec::new()));
     let received = sent.clone();
@@ -204,7 +211,7 @@ fn command_icons_execute_exact_groups_and_body_selection_never_runs(cx: &mut Tes
             }
         }),
     });
-    let (_, vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
+    let (_, ref mut vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
     vcx.run_until_parked();
     vcx.update(|window, cx| {
         let _ = window.draw(cx);
@@ -279,6 +286,7 @@ fn command_icons_execute_exact_groups_and_body_selection_never_runs(cx: &mut Tes
 
 #[gpui::test]
 fn complex_and_other_language_blocks_keep_header_without_command_buttons(cx: &mut TestAppContext) {
+    preload_catalog();
     cx.update(nyaterm_ui::init_components);
     let fixture = cx.new(|cx| CodeFixture {
         text: NyaTextState::new(NyaTextFormat::Markdown, "", cx),
@@ -287,7 +295,7 @@ fn complex_and_other_language_blocks_keep_header_without_command_buttons(cx: &mu
         view: RunbookView::default(),
         handler: Arc::new(|_, _, _| {}),
     });
-    let (_, vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
+    let (_, ref mut vcx) = cx.add_window_view(|window, cx| nya_root(fixture.clone(), window, cx));
     for source in [
         "```bash\nif true; then\npwd\nfi\n```",
         "```python\nprint(1)\n```",

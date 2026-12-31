@@ -5,9 +5,9 @@ use crate::theme::ThemePalette;
 use gpui::{AnyElement, Context, IntoElement, SharedString, deferred, div, prelude::*, px, rgb};
 use nyaterm_files::file_browser::file_browser_name;
 use nyaterm_files::sftp::RemoteFilePath;
+use nyaterm_i18n::t;
 use nyaterm_ui::file_navigation::{BreadcrumbMenu, BreadcrumbRow, PathMetrics, breadcrumb_row};
 use nyaterm_ui::{NyaInputShell, NyaScrollable};
-use rust_i18n::t;
 
 use nyaterm_file_browser_gpui::path_navigation::{breadcrumbs, child_paths};
 
@@ -200,7 +200,7 @@ impl FileManagerWorkspace {
                         width: (self.pane_width(pane) - 32. - metrics.control_height * 2.).max(0.),
                         metrics,
                     },
-                    move |this: &mut Self, _, window, cx| this.begin_path_edit(pane, window, cx),
+                    move |this: &mut Self, window, cx| this.begin_path_edit(pane, window, cx),
                     move |this, path, window, cx| this.navigate_to(pane, path, window, cx),
                     move |this, action, event, window, cx| {
                         this.focus_pane(pane, window, cx);

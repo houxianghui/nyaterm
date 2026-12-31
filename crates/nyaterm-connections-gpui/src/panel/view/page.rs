@@ -1,5 +1,5 @@
 use crate::panel::actions::{ConnectionMenuKind, ConnectionPanelAction as A};
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use gpui::{
     AnyElement, Context, IntoElement, KeyDownEvent, ListHorizontalSizingBehavior, MouseButton,
@@ -15,9 +15,7 @@ use nyaterm_ui::{
 };
 
 use crate::panel::interaction::ConnectionDragPayload;
-use nyaterm_core::connection_list::ConnectionImportReportView;
 use nyaterm_core::connection_list::ConnectionSortMode;
-use nyaterm_ui::ThemePalette;
 
 use super::actions::ConnectionRowActionsDecoration;
 use super::rows::{connection_inline_group_editor_row, connection_section, saved_connection_row};
@@ -53,7 +51,6 @@ pub(crate) fn connections_panel(
     let flat_rows = snapshot.rows.clone();
     let dragging = panel.tree_drag.has_preview();
 
-    let import_report = snapshot.import_report.clone();
     let store_is_empty = snapshot.store_is_empty;
     let nothing_matched = flat_rows.is_empty();
     let widest_row = snapshot.widest_row;
@@ -324,224 +321,7 @@ pub(crate) fn connections_panel(
         .overflow_hidden()
         .bg(chrome.transparent_surface)
         .child(header)
-        .children(import_report.map(|report| connection_import_report_banner(palette, report, cx)))
         .child(list)
-        .into_any_element()
-}
-
-/// Inline result banner shown above the list after an import. It reuses the
-/// panel snapshot rather than opening another dialog, and is dismissible without
-/// touching the imported data.
-fn connection_import_report_banner(
-    palette: ThemePalette,
-    report: ConnectionImportReportView,
-    cx: &mut Context<ConnectionPanel>,
-) -> AnyElement {
-    let mut parts = vec![
-        t!(
-            "savedConnections.windtermImportReportImported",
-            count = report.imported
-        )
-        .to_string(),
-    ];
-    if report.skipped > 0 {
-        parts.push(
-            t!(
-                "savedConnections.windtermImportReportSkipped",
-                count = report.skipped
-            )
-            .to_string(),
-        );
-    }
-    if report.failed > 0 {
-        parts.push(
-            t!(
-                "savedConnections.windtermImportReportCredentialWarning",
-                count = report.failed
-            )
-            .to_string(),
-        );
-    }
-    if !report.missing_one_key.is_empty() {
-        parts.push(
-            t!(
-                "savedConnections.windtermImportReportMissingOneKey",
-                count = report.missing_one_key.len()
-            )
-            .to_string(),
-        );
-    }
-    if !report.skipped_account_sessions.is_empty() {
-        parts.push(
-            t!(
-                "savedConnections.windtermImportReportSkippedAccounts",
-                count = report.skipped_account_sessions.len()
-            )
-            .to_string(),
-        );
-    }
-    if !report.unsupported_one_key_sessions.is_empty() {
-        parts.push(
-            t!(
-                "savedConnections.windtermImportReportUnsupported",
-                count = report.unsupported_one_key_sessions.len()
-            )
-            .to_string(),
-        );
-    }
-    let mut summary = parts.join(" · ");
-    if let Some(state) = report.one_key_state {
-        match state {
-            nyaterm_core::WindtermOneKeyConfigState::Absent => {
-                summary.push_str(" · ");
-                summary.push_str(&t!("savedConnections.windtermOneKeysConfigMissing"));
-            }
-            nyaterm_core::WindtermOneKeyConfigState::Unreadable => {
-                summary.push_str(" · ");
-                summary.push_str(&t!("savedConnections.windtermOneKeysConfigUnreadable"));
-            }
-            nyaterm_core::WindtermOneKeyConfigState::Readable => {}
-        }
-    }
-
-    let expanded = report.expanded;
-    let has_details = report.has_details();
-    let toggle_label = if expanded {
-        t!("savedConnections.windtermImportReportHideDetails")
-    } else {
-        t!("savedConnections.windtermImportReportShowDetails")
-    };
-
-    let toggle = div()
-        .id("connection-import-report-toggle")
-        .flex_none()
-        .cursor_pointer()
-        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
-        .text_color(rgb(palette.link))
-        .child(toggle_label)
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.dispatch(A::ToggleImportReport, None, cx);
-        }));
-
-    let close = div()
-        .id("connection-import-report-close")
-        .flex_none()
-        .size(px(16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_sm()
-        .cursor_pointer()
-        .hover(move |this| this.bg(rgb(palette.surface_elevated)))
-        .child(
-            svg()
-                .size(px(11.))
-                .path("icons/window/close.svg")
-                .text_color(rgb(palette.text_muted)),
-        )
-        .on_click(cx.listener(|panel, _, _, cx| {
-            panel.dispatch(A::DismissImportReport, None, cx);
-        }));
-
-    let details = expanded && has_details;
-
-    div()
-        .id("connection-import-report-banner")
-        .w_full()
-        .flex_none()
-        .px_2()
-        .py(px(6.))
-        .border_b_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                        .text_color(rgb(palette.text))
-                        .child(summary),
-                )
-                .when(has_details, |this| this.child(toggle))
-                .child(close),
-        )
-        .when(details, |this| {
-            this.child(
-                div()
-                    .id("connection-import-report-details")
-                    .max_h(px(140.))
-                    .overflow_y_scrollbar()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(import_report_sections(palette, &report)),
-            )
-        })
-        .into_any_element()
-}
-
-fn import_report_sections(
-    palette: ThemePalette,
-    report: &ConnectionImportReportView,
-) -> Vec<AnyElement> {
-    let mut sections = Vec::new();
-    if !report.missing_one_key.is_empty() {
-        sections.push(import_report_section(
-            palette,
-            t!("savedConnections.windtermImportReportMissingOneKeyList").to_string(),
-            &report.missing_one_key,
-        ));
-    }
-    if !report.skipped_account_sessions.is_empty() {
-        sections.push(import_report_section(
-            palette,
-            t!("savedConnections.windtermImportReportSkippedAccountsList").to_string(),
-            &report.skipped_account_sessions,
-        ));
-    }
-    if !report.unsupported_one_key_sessions.is_empty() {
-        sections.push(import_report_section(
-            palette,
-            t!("savedConnections.windtermImportReportUnsupportedList").to_string(),
-            &report.unsupported_one_key_sessions,
-        ));
-    }
-    if !report.notice_messages.is_empty() {
-        sections.push(import_report_section(
-            palette,
-            t!("savedConnections.importReportNotices").to_string(),
-            &report.notice_messages,
-        ));
-    }
-    sections
-}
-
-fn import_report_section(palette: ThemePalette, label: String, names: &[String]) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
-                .text_color(rgb(palette.text_muted))
-                .child(label),
-        )
-        .children(names.iter().map(|name| {
-            div()
-                .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
-                .text_color(rgb(palette.text_dimmed))
-                .child(SharedString::from(name.clone()))
-                .into_any_element()
-        }))
         .into_any_element()
 }
 
@@ -733,8 +513,190 @@ fn connections_search_bar(
         .border_color(rgb(palette.border))
         .bg(chrome.transparent_section_header)
         .child(div().flex_1().min_w_0().children(compact_search))
-        // Count lives in PanelHeader (Tauri).
-        .children(snapshot.key.toolbar_layout().visible(nyaterm_core::models::settings::action_layout::ActionSurface::ConnectionsToolbar.catalog()).into_iter().filter_map(|id| buttons.remove(id)))
+        .children(
+            snapshot
+                .key
+                .toolbar_layout()
+                .toolbar_ordered(
+                    nyaterm_core::models::settings::action_layout::ActionSurface::ConnectionsToolbar
+                        .catalog(),
+                )
+                .into_iter()
+                .filter(|id| snapshot.key.toolbar_layout().is_visible(id))
+                .filter_map(|id| buttons.remove(id)),
+        )
         .child(more_menu)
         .children(expanded_search)
+}
+
+impl ConnectionPanel {
+    /// Title-bar actions are rendered by the panel entity so they keep using
+    /// the same typed dispatch path as the lower toolbar.
+    pub fn header_actions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(snapshot) = self.snapshot() else {
+            return div().into_any_element();
+        };
+        let layout = snapshot.key.toolbar_layout();
+        let catalog =
+            nyaterm_core::models::settings::action_layout::ActionSurface::ConnectionsToolbar
+                .catalog();
+        let (pinned, overflow) =
+            layout.header_toolbar(catalog, connection_header_capacity(snapshot.chrome));
+        let palette = snapshot.chrome.palette;
+        let metrics = snapshot.chrome.metrics;
+        let sort_mode = snapshot.sort_mode;
+        let sort_label = match sort_mode {
+            ConnectionSortMode::Default => "icons/conn/sort.svg",
+            ConnectionSortMode::NameAsc | ConnectionSortMode::NameDesc => {
+                "icons/conn/sort-alpha.svg"
+            }
+        };
+        let sort_tint = (sort_mode != ConnectionSortMode::Default).then_some(palette.primary);
+        let mut buttons = std::collections::BTreeMap::new();
+        buttons.insert(
+            "sort",
+            nyaterm_ui::presentation::panel_header_icon_button_with_metrics(
+                palette,
+                "connections-header-sort",
+                sort_label,
+                nyaterm_i18n::t!(match sort_mode {
+                    ConnectionSortMode::Default => "savedConnections.sortDefault",
+                    ConnectionSortMode::NameAsc => "savedConnections.sortNameAsc",
+                    ConnectionSortMode::NameDesc => "savedConnections.sortNameDesc",
+                }),
+                Some(sort_tint.unwrap_or(palette.text_muted)),
+                true,
+                metrics,
+                cx.listener(|panel, _, _, cx| panel.dispatch(A::CycleSort, None, cx)),
+            )
+            .into_any_element(),
+        );
+        buttons.insert(
+            "temporary_ssh",
+            nyaterm_ui::presentation::panel_header_icon_button_with_metrics(
+                palette,
+                "connections-header-temporary-ssh",
+                "icons/conn/flash.svg",
+                t!("temporarySsh.title"),
+                None,
+                true,
+                metrics,
+                cx.listener(|panel, _, window, cx| {
+                    panel.dispatch(A::TemporarySsh, Some(window), cx)
+                }),
+            )
+            .into_any_element(),
+        );
+        buttons.insert(
+            "new_folder",
+            nyaterm_ui::presentation::panel_header_icon_button_with_metrics(
+                palette,
+                "connections-header-new-group",
+                "icons/fe/new-folder.svg",
+                t!("savedConnections.newFolder"),
+                None,
+                true,
+                metrics,
+                cx.listener(|panel, _, window, cx| panel.dispatch(A::NewGroup, Some(window), cx)),
+            )
+            .into_any_element(),
+        );
+        buttons.insert(
+            "new_connection",
+            nyaterm_ui::presentation::panel_header_icon_button_with_metrics(
+                palette,
+                "connections-header-new",
+                "icons/conn/add.svg",
+                t!("savedConnections.newConnection"),
+                None,
+                true,
+                metrics,
+                cx.listener(|panel, _, window, cx| {
+                    panel.dispatch(A::NewConnection, Some(window), cx)
+                }),
+            )
+            .into_any_element(),
+        );
+        let mut actions = div().flex().items_center().gap_1().flex_none();
+        for id in pinned {
+            if let Some(button) = buttons.remove(id) {
+                actions = actions.child(button);
+            }
+        }
+        if !overflow.is_empty() {
+            let owner = cx.weak_entity();
+            let overflow = overflow.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            actions = actions.child(
+                NyaDropdownMenu::new("connections-header-more")
+                    .icon("icons/conn/more.svg")
+                    .icon_size(px(14.))
+                    .tooltip(t!("common.more"))
+                    .items_dynamic(move |_, cx| {
+                        owner
+                            .update(cx, |panel, cx| {
+                                connection_header_overflow_items(panel, &overflow, cx)
+                            })
+                            .unwrap_or_default()
+                    }),
+            );
+        }
+        actions.into_any_element()
+    }
+}
+
+fn connection_header_capacity(chrome: super::super::ConnectionChrome) -> usize {
+    let slot = chrome.metrics.panel_action_size() + 4.;
+    ((chrome.panel_width - 116.).max(0.) / slot).floor().min(4.) as usize
+}
+
+fn connection_header_overflow_items(
+    panel: &ConnectionPanel,
+    ids: &[String],
+    cx: &mut Context<ConnectionPanel>,
+) -> Vec<nyaterm_ui::NyaMenuItem> {
+    let mut items: Vec<_> = ids
+        .iter()
+        .filter_map(|id| {
+            let (label, icon) = match id.as_str() {
+                "sort" => (
+                    match panel.snapshot()?.sort_mode {
+                        ConnectionSortMode::Default => t!("savedConnections.sortDefault"),
+                        ConnectionSortMode::NameAsc => t!("savedConnections.sortNameAsc"),
+                        ConnectionSortMode::NameDesc => t!("savedConnections.sortNameDesc"),
+                    },
+                    "icons/conn/sort.svg",
+                ),
+                "temporary_ssh" => (t!("temporarySsh.title"), "icons/conn/flash.svg"),
+                "new_folder" => (t!("savedConnections.newFolder"), "icons/fe/new-folder.svg"),
+                "new_connection" => (t!("savedConnections.newConnection"), "icons/conn/add.svg"),
+                _ => return None,
+            };
+            let action_id = id.clone();
+            Some(
+                nyaterm_ui::NyaMenuItem::action(label)
+                    .icon(icon)
+                    .on_click(cx.listener(move |panel, _, window, cx| {
+                        let action = match action_id.as_str() {
+                            "sort" => A::CycleSort,
+                            "temporary_ssh" => A::TemporarySsh,
+                            "new_folder" => A::NewGroup,
+                            "new_connection" => A::NewConnection,
+                            _ => return,
+                        };
+                        panel.dispatch(action, Some(window), cx)
+                    })),
+            )
+        })
+        .collect();
+    if !items.is_empty() {
+        items.push(nyaterm_ui::NyaMenuItem::separator());
+    }
+    items.push(
+        nyaterm_ui::NyaMenuItem::action(t!("settings.customizeActions"))
+            .icon("icons/settings.svg")
+            .on_click(cx.listener(|panel, _, window, cx| {
+                panel.dispatch(A::CustomizeToolbar, Some(window), cx)
+            })),
+    );
+    items
 }

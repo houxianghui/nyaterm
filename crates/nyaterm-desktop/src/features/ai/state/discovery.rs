@@ -4,7 +4,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 #[cfg(test)]
 use futures::channel::mpsc::UnboundedSender;
 #[cfg(test)]
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 /// Model discovery job and the model picker it feeds.
 pub(super) struct AiDiscoveryState {
@@ -54,7 +54,7 @@ impl AiFeatureState {
         if self.discovery.menu_open {
             self.discovery.index = selected_index;
             self.history.open = false;
-            self.panel.execution_menu_open = false;
+            self.close_execution_menu();
             self.panel.reasoning_menu_open = false;
         } else {
             self.discovery.query.clear();

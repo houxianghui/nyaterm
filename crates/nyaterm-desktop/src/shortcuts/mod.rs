@@ -7,17 +7,17 @@ mod registry;
 mod resolution;
 
 pub(crate) use actions::{
-    CloseTab, CopySelectedConnections, DownloadFiles, DuplicateSession,
-    DuplicateSessionWithCommand, LockScreen, ManageSyncGroups, MultiplexSsh,
-    MultiplexSshWithCommand, NewLocalTerminal, NewSession, NextTab, NextTerminalGroup, OpenChat,
-    OpenLayoutMenu, OpenNewSessionMenu, OpenSettings, PreviousTab, PreviousTerminalGroup,
-    QuickSwitch, RenameFile, ResetZoom, SetCompactLayout, SetStandardLayout, ShowAllCommands,
-    ShowCommandSuggestions, SwitchToTab, TemporarySshLink, TerminalClear, TerminalClearAll,
-    TerminalCommandNext, TerminalCommandPrevious, TerminalCommandSelect, TerminalCopy,
-    TerminalCopyOrInterrupt, TerminalFind, TerminalLocalMode, TerminalPaste, TerminalPasteSelected,
-    TerminalSelectAll, ToggleLeftSidebar, ToggleNativeFullscreen, TogglePaneFocus,
-    ToggleRdpFullscreen, ToggleRecording, ToggleRightSidebar, ToggleWorkspaceFocus, UploadFile,
-    ZoomIn, ZoomOut,
+    BrowserFillCredentials, CloseTab, CopySelectedConnections, DownloadFiles, DuplicateSession,
+    DuplicateSessionWithCommand, FocusTerminalCommandNotes, LockScreen, ManageSyncGroups,
+    MultiplexSsh, MultiplexSshWithCommand, NewLocalTerminal, NewSession, NextTab,
+    NextTerminalGroup, OpenAssets, OpenChat, OpenLayoutMenu, OpenMonitoring, OpenNewSessionMenu,
+    OpenSettings, PreviousTab, PreviousTerminalGroup, QuickSwitch, RenameFile, ResetZoom,
+    SetCompactLayout, SetStandardLayout, ShowAllCommands, ShowCommandSuggestions, SwitchToTab,
+    TemporarySshLink, TerminalClear, TerminalClearAll, TerminalCommandNext,
+    TerminalCommandPrevious, TerminalCommandSelect, TerminalCopy, TerminalCopyOrInterrupt,
+    TerminalFind, TerminalLocalMode, TerminalPaste, TerminalPasteSelected, TerminalSelectAll,
+    ToggleLeftSidebar, ToggleNativeFullscreen, TogglePaneFocus, ToggleRdpFullscreen,
+    ToggleRecording, ToggleRightSidebar, ToggleWorkspaceFocus, UploadFile, ZoomIn, ZoomOut,
 };
 pub(crate) use binding::{
     ShortcutBinding, compact_indexed_hotkey_keystrokes_for_display, format_hotkey_for_display,

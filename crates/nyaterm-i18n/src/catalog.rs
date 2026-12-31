@@ -1,64 +1,159 @@
-//! The single compiled catalog, its consumer bridge and startup initialization.
+//! Shared translations loaded from one embedded JSON document.
 
-// One registry controls picker order, incremental rebuild tracking and fixtures.
-// Production tracks source bytes without retaining a second runtime catalog.
-macro_rules! catalogs {
-    ($($locale:literal),+ $(,)?) => {
-        pub(crate) const CANONICAL_LOCALES: &[&str] = &[$($locale),+];
+use std::{borrow::Cow, io::Read, sync::OnceLock};
 
-        // rust-i18n's macro reads files outside rustc's dependency tracking.
-        const _: &[&str] = &[$(include_str!(concat!("../locales/", $locale, ".json"))),+];
+use flate2::read::GzDecoder;
 
-        #[cfg(test)]
-        pub(crate) const CATALOGS: &[(&str, &str)] = &[
-            $(($locale, include_str!(concat!("../locales/", $locale, ".json")))),+
-        ];
-    };
+use crate::{locale::FALLBACK_LOCALE, normalize_locale, registry::CANONICAL_LOCALES};
+
+// The build script emits keys in lexical order. IndexMap preserves that order
+// for backend enumeration while sharing one hash lookup across all languages.
+type Row = [Option<Box<str>>; CANONICAL_LOCALES.len()];
+type Translations = indexmap::IndexMap<Box<str>, Row>;
+
+fn load(resource: &[u8]) -> Result<Translations, String> {
+    let mut json = Vec::new();
+    GzDecoder::new(resource)
+        .read_to_end(&mut json)
+        .map_err(|err| format!("Cannot unpack translations: {err}"))?;
+    let translations: Translations =
+        serde_json::from_slice(&json).map_err(|err| format!("Cannot read translations: {err}"))?;
+    for (index, language) in CANONICAL_LOCALES.iter().enumerate() {
+        if !translations.values().any(|row| row[index].is_some()) {
+            return Err(format!("Missing translation catalog for {language}"));
+        }
+    }
+    Ok(translations)
 }
 
-catalogs!("en", "zh-CN", "zh-TW", "ja", "ko", "fr", "pt-BR");
-
-const I18N_PRELOAD_STACK_BYTES: usize = 16 * 1024 * 1024;
-static I18N_PRELOAD_RESULT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-
-/// Build rust-i18n's generated backend before the first UI render.
-///
-/// rust-i18n 4.2 expands every catalog entry into one lazy initializer. With
-/// NyaTerm's full multilingual catalog that initializer exceeds the default
-/// Windows main-thread stack. A short-lived worker gives that one-time build a
-/// bounded stack without moving GPUI off the platform main thread or increasing
-/// the executable's stack reservation permanently.
-pub fn preload() -> Result<(), String> {
-    I18N_PRELOAD_RESULT
+fn translations() -> Result<&'static Translations, &'static String> {
+    static BUNDLE: OnceLock<Result<Translations, String>> = OnceLock::new();
+    BUNDLE
         .get_or_init(|| {
-            std::thread::Builder::new()
-                .name("nyaterm-i18n-preload".to_string())
-                .stack_size(I18N_PRELOAD_STACK_BYTES)
-                .spawn(|| {
-                    let _ = crate::_rust_i18n_backend();
-                })
-                .map_err(|error| format!("failed to spawn i18n preload worker: {error}"))?
-                .join()
-                .map_err(|_| "i18n preload worker panicked".to_string())
+            load(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/translations.json.gz"
+            )))
         })
-        .clone()
+        .as_ref()
 }
 
-/// A lightweight adapter for rust-i18n's public `backend` option.
-/// It borrows the single generated catalog; consumers compile no copy of it.
+/// Prepare all translations before the first UI render.
+pub fn preload() -> Result<(), String> {
+    translations().map(|_| ()).map_err(Clone::clone)
+}
+
+fn column(language: &str) -> usize {
+    // The active UI language is already canonical. Only aliases need normalization.
+    let find = |id: &str| CANONICAL_LOCALES.iter().position(|&item| item == id);
+    find(language)
+        .or_else(|| find(&normalize_locale(language)))
+        .expect("normalized locale is registered")
+}
+
+fn resolve<'a>(bundle: &'a Translations, language: &str, key: &str) -> Option<&'a str> {
+    let row = bundle.get(key)?;
+    row[column(language)]
+        .as_deref()
+        .or_else(|| row[column(FALLBACK_LOCALE)].as_deref())
+}
+
+fn lookup(language: &str, key: &str) -> Option<&'static str> {
+    resolve(translations().ok()?, language, key)
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct SharedCatalogBackend;
+
 impl rust_i18n::Backend for SharedCatalogBackend {
-    fn available_locales(&self) -> Vec<std::borrow::Cow<'_, str>> {
-        crate::_rust_i18n_backend().available_locales()
+    fn available_locales(&self) -> Vec<Cow<'_, str>> {
+        crate::available_locales()
     }
-    fn translate(&self, locale: &str, key: &str) -> Option<std::borrow::Cow<'_, str>> {
-        crate::_rust_i18n_backend().translate(locale, key)
+
+    fn translate(&self, locale: &str, key: &str) -> Option<Cow<'_, str>> {
+        lookup(locale, key).map(Cow::Borrowed)
     }
-    fn messages_for_locale(
-        &self,
-        locale: &str,
-    ) -> Option<Vec<(std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)>> {
-        crate::_rust_i18n_backend().messages_for_locale(locale)
+
+    fn messages_for_locale(&self, locale: &str) -> Option<Vec<(Cow<'_, str>, Cow<'_, str>)>> {
+        let index = column(locale);
+        let bundle = translations().ok()?;
+        let mut entries = Vec::with_capacity(bundle.len());
+        for (key, row) in bundle {
+            if let Some(text) = row[index].as_deref() {
+                entries.push((Cow::Borrowed(key.as_ref()), Cow::Borrowed(text)));
+            }
+        }
+        Some(entries)
+    }
+}
+
+pub fn tr_static(key: &'static str) -> Cow<'static, str> {
+    tr_locale_static(&rust_i18n::locale(), key)
+}
+
+pub fn tr_locale_static(locale: &str, key: &'static str) -> Cow<'static, str> {
+    lookup(locale, key)
+        .map(Cow::Borrowed)
+        .unwrap_or(Cow::Borrowed(key))
+}
+
+pub fn tr(key: &str) -> Cow<'static, str> {
+    tr_locale(&rust_i18n::locale(), key)
+}
+
+pub fn tr_locale(locale: &str, key: &str) -> Cow<'static, str> {
+    lookup(locale, key)
+        .map(Cow::Borrowed)
+        .unwrap_or_else(|| Cow::Owned(key.to_owned()))
+}
+
+pub fn tr_args(key: &str, keys: &[&str], values: &[String]) -> Cow<'static, str> {
+    tr_locale_args(&rust_i18n::locale(), key, keys, values)
+}
+
+pub fn tr_locale_args(
+    locale: &str,
+    key: &str,
+    keys: &[&str],
+    values: &[String],
+) -> Cow<'static, str> {
+    let source = lookup(locale, key).unwrap_or(key);
+    Cow::Owned(rust_i18n::replace_patterns(source, keys, values))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Row, Translations, column, load, resolve};
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    #[test]
+    fn absent_messages_fall_back_but_empty_strings_are_translations() {
+        let mut title = Row::default();
+        title[column("en")] = Some("Title".into());
+        let mut label = Row::default();
+        label[column("en")] = Some("Label".into());
+        label[column("fr")] = Some("".into());
+        let bundle = Translations::from([("title".into(), title), ("label".into(), label)]);
+        assert_eq!(resolve(&bundle, "fr-FR", "label"), Some(""));
+        assert_eq!(resolve(&bundle, "fr", "title"), Some("Title"));
+        assert_eq!(resolve(&bundle, "fr", "unknown"), None);
+    }
+
+    #[test]
+    fn rejects_corrupt_or_incomplete_resources() {
+        fn pack(json: &[u8]) -> Vec<u8> {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+            gzip.write_all(json).unwrap();
+            gzip.finish().unwrap()
+        }
+        assert!(load(b"invalid").is_err());
+        assert!(load(&pack(b"{")).is_err());
+        assert!(load(&pack(b"{}")).is_err());
+        let mut english_only = Row::default();
+        english_only[column("en")] = Some("Title".into());
+        let missing = serde_json::json!({ "title": english_only });
+        assert!(load(&pack(missing.to_string().as_bytes())).is_err());
+        assert!(load(&pack(br#"{"title":["Title"]}"#)).is_err());
     }
 }

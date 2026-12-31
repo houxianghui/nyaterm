@@ -202,7 +202,7 @@ impl AiFeatureState {
             .errors
             .values()
             .next()
-            .map(|key| rust_i18n::t!(*key).to_string())
+            .map(|key| nyaterm_i18n::t!(*key).to_string())
     }
 
     pub(in crate::features) fn cancel_agent_management(&mut self) {
@@ -334,7 +334,7 @@ impl AiFeatureState {
     }
 
     pub(in crate::features) fn settings_max_agent_steps(&self) -> u16 {
-        self.settings.config.max_agent_steps.unwrap_or(10).max(1)
+        self.settings.config.max_agent_steps.unwrap_or(10)
     }
 
     pub(in crate::features) fn settings_context_line_limit(&self) -> usize {
@@ -537,12 +537,16 @@ impl AiFeatureState {
                 next.is_none_or(|next| {
                     let mut old = (**old).clone();
                     old.name.clone_from(&next.name);
+                    // A different window can change the next turn's policy. Keep
+                    // this turn's credential and model catalog until it finishes.
+                    old.copy_permissions_from(next);
                     old != *next
                 })
             })
             .map(|profile| profile.id.clone())
             .collect::<Vec<_>>();
         for id in changed_profiles {
+            self.codex_catalogs.remove(&id);
             self.cancel_external_profile_runs(&id);
         }
         self.settings.agent_editor.clear();
@@ -759,12 +763,30 @@ impl AiFeatureState {
         self.panel.status = "AI reasoning effort updated".to_string();
     }
 
+    pub(in crate::features) fn command_execution_mode(&self) -> Option<AgentCommandExecutionMode> {
+        nyaterm_core::ai::external_agents::command_execution_mode(
+            &self.settings.config,
+            &self.chat_agent_kind(),
+        )
+    }
+
     pub(in crate::features) fn set_settings_command_mode(
         &mut self,
         mode: AgentCommandExecutionMode,
-    ) {
-        self.settings.config.agent_command_execution_mode = mode;
-        self.panel.status = "Agent command policy updated".to_string();
+    ) -> bool {
+        if self.chat_or_agent_is_running() || self.chat_agent_kind() != AiAgentKind::Nyaterm {
+            return false;
+        }
+        self.settings.config.agent_command_execution_mode = mode.clone();
+        self.panel.status = match mode {
+            AgentCommandExecutionMode::ConfirmEach => {
+                nyaterm_i18n::t!("ai.status.agentModeConfirmEach")
+            }
+            AgentCommandExecutionMode::Smart => nyaterm_i18n::t!("ai.status.agentModeSmart"),
+            AgentCommandExecutionMode::Auto => nyaterm_i18n::t!("ai.status.agentModeAuto"),
+        }
+        .to_string();
+        true
     }
 
     pub(in crate::features) fn toggle_settings_background_execution(&mut self) {
@@ -823,9 +845,13 @@ impl AiFeatureState {
         self.panel.status = "AI timeout updated".to_string();
     }
 
+    pub(in crate::features) fn set_send_with_modifier(&mut self, enabled: bool) {
+        self.settings.config.send_with_modifier = enabled;
+    }
+
     pub(in crate::features) fn set_settings_agent_steps(&mut self, value: u16) {
         self.invalidate_provider_jobs();
-        self.settings.config.max_agent_steps = Some(value.clamp(1, 50));
+        self.settings.config.max_agent_steps = Some(value);
         self.panel.status = "AI Agent max steps updated".to_string();
     }
 

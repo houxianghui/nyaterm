@@ -7,8 +7,8 @@ mod validation;
 
 use gpui::{App, Context, PathPromptOptions, SharedString};
 use nyaterm_core::models::networktools::{DEFAULT_HTTP_BIND_ADDRESS, HttpSettings};
+use nyaterm_i18n::t;
 use nyaterm_transport::networktools::NetworkToolKind;
-use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::networktools::common::ids;
@@ -309,8 +309,7 @@ mod tests {
             cx.run_until_parked();
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
-                cx.executor()
-                    .advance_clock(crate::features::networktools::PUMP_INTERVAL);
+                cx.advance_clock(crate::features::networktools::PUMP_INTERVAL);
                 cx.run_until_parked();
                 if cx.update_entity(&app, |app, _| !app.networktools.is_busy(KIND)) {
                     break;

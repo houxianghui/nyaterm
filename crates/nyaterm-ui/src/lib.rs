@@ -21,6 +21,7 @@ pub mod icons;
 mod input;
 pub mod input_chrome;
 mod input_focus;
+pub mod keyword_editor;
 pub mod markdown;
 mod menu;
 mod native_overlay;
@@ -93,7 +94,7 @@ pub use input::{
 pub use markdown::NyaMarkdown;
 pub use menu::{
     NyaContextMenu, NyaDropdownMenu, NyaMenuAnchor, NyaMenuItem, nya_popup_is_active,
-    nya_popup_menu_is_active,
+    nya_popup_menu_is_active, nya_popup_obscures_native_surface,
 };
 pub use native_overlay::{
     enable_native_child_overlays, nya_modal_overlay, nya_passive_overlay, nya_region_overlay,
@@ -106,8 +107,8 @@ pub use root::{NyaRoot, NyaWindowHandle, init_components, nya_root, set_nya_root
 pub use segmented::NyaSegmentedControl;
 pub use selectable_text::NyaSelectableText;
 pub use selection::{
-    NyaCheckbox, NyaRadioGroup, NyaSelect, NyaSelectEvent, NyaSelectOption, NyaSelectState,
-    NyaSwitch,
+    NyaCheckbox, NyaRadioGroup, NyaSelect, NyaSelectEvent, NyaSelectGroup, NyaSelectOption,
+    NyaSelectState, NyaSwitch,
 };
 pub use settings::{NyaSettingsLayout, NyaSettingsNavGroup, NyaSettingsNavItem};
 pub use sizing::NYA_FORM_CONTROL_HEIGHT_PX;
@@ -145,3 +146,4 @@ mod tests {
         assert_eq!(chinese.as_deref(), Some("一月"));
     }
 }
+pub mod table;

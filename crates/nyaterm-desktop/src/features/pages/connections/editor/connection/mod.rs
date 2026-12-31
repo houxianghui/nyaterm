@@ -5,9 +5,9 @@ mod selectors;
 
 use self::credentials::connection_editor_agent_identity_picker;
 use self::groups::{
-    ConnectionEditorGroupControlArgs, connection_editor_group_control,
-    connection_editor_group_display_label, connection_editor_group_menu_options,
-    connection_group_path_label,
+    ConnectionEditorGroupControlArgs, ConnectionEditorGroupMenuOption,
+    connection_editor_group_control, connection_editor_group_display_label,
+    connection_editor_group_menu_options, connection_group_path_label,
 };
 use self::selectors::{
     connection_editor_select_id, connection_editor_select_is_searchable,
@@ -34,12 +34,12 @@ mod tags;
 mod telnet;
 mod vnc;
 
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, IntoElement, SharedString, div,
+    AnyElement, App, Context, Entity, IntoElement, SharedString, div,
     prelude::{
         FluentBuilder, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
     },
@@ -47,8 +47,8 @@ use gpui::{
 };
 use nyaterm_core::{SavedConnection, truncate_preview};
 use nyaterm_ui::{
-    NyaInput, NyaPopover, NyaScrollable, NyaSelectOption, NyaSelectState, NyaSwitch, NyaTooltip,
-    radius_md, radius_sm,
+    NyaInput, NyaPopover, NyaScrollable, NyaSelectGroup, NyaSelectOption, NyaSelectState,
+    NyaSwitch, NyaTooltip, radius_md, radius_sm,
 };
 
 use self::browser::connection_editor_browser_section;
@@ -61,7 +61,9 @@ use self::ssh::{
 };
 use self::telnet::connection_editor_telnet_section;
 use self::vnc::connection_editor_vnc_section;
-use super::super::list::{ConnectionEditorChoice, ConnectionEditorFields, editor_field};
+use super::super::list::{
+    ConnectionEditorChoice, ConnectionEditorFields, PostLoginControls, editor_field,
+};
 use crate::features::selects::NO_SELECTION_VALUE;
 use crate::features::{
     NyaTermApp, text_inputs::ORDINARY_INPUT_SHELL_PADDING_X_PX,
@@ -99,6 +101,21 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.connection_editor_surface(editor, true, viewport, cx)
+    }
+
+    pub(in crate::features) fn proxy_select_groups(&self) -> Vec<NyaSelectGroup> {
+        self.tunnel_state
+            .proxy_groups()
+            .iter()
+            .map(|group| NyaSelectGroup::new(group.id.clone(), group.name.clone(), 0))
+            .collect()
+    }
+
+    pub(in crate::features) fn jump_select_groups(&self) -> Vec<NyaSelectGroup> {
+        ordered_connection_groups(self.connection_state.groups())
+            .into_iter()
+            .map(|(group, depth)| NyaSelectGroup::new(group.id, group.name, depth))
+            .collect()
     }
 
     fn connection_editor_select_entity(
@@ -145,6 +162,8 @@ impl NyaTermApp {
                         .unwrap_or_else(|| NO_SELECTION_VALUE.to_string()),
                     choice.label.clone(),
                 )
+                .pinned(choice.value.is_none())
+                .group_id(choice.group_id.clone())
                 .disabled(choice.disabled);
                 if let Some(search_text) = choice.search_text.as_ref() {
                     option = option.search_text(search_text.clone());
@@ -174,6 +193,7 @@ impl NyaTermApp {
                 .child(t!("common.loading"))
                 .into_any_element();
         }
+        self.connection_state.ensure_editor_post_login_fields(cx);
         self.connection_state
             .ensure_editor_forwarding_endpoint_fields(cx);
         self.connection_state
@@ -372,7 +392,6 @@ impl NyaTermApp {
             options::proxy_choices(self.tunnel_state.proxies(), editor.proxy_id.as_deref());
         let jump_options = options::proxy_jump_choices(
             self.connection_state.connections(),
-            self.connection_state.groups(),
             editor.id.as_deref(),
             editor.proxy_jump_id.as_deref(),
         );
@@ -638,7 +657,18 @@ impl NyaTermApp {
                 || select_key == ConnectionEditorSelect::SavedPassword && password_disabled
                 || select_key == ConnectionEditorSelect::SerialPort
                     && self.connection_state.serial_ports_loading();
-            select.update(cx, |select, cx| select.set_disabled(disabled, cx));
+            select.update(cx, |select, cx| {
+                match select_key {
+                    ConnectionEditorSelect::Proxy => {
+                        select.set_groups(self.proxy_select_groups(), cx)
+                    }
+                    ConnectionEditorSelect::ProxyJump => {
+                        select.set_groups(editor_jump_groups(&group_options), cx)
+                    }
+                    _ => {}
+                }
+                select.set_disabled(disabled, cx);
+            });
             selects.insert(select_key, select);
         }
         let forwarding_endpoint_selects = editor
@@ -661,6 +691,124 @@ impl NyaTermApp {
                 (index, select)
             })
             .collect();
+        let mut post_login_selects = HashMap::new();
+        for (step_index, step) in editor.post_login_steps.iter().enumerate() {
+            let multi_branch = step.candidates.len() > 1;
+            for (candidate_index, candidate) in step.candidates.iter().enumerate() {
+                let match_key = format!(
+                    "connection-editor-post-login-step-{step_index}-candidate-{candidate_index}-match"
+                );
+                let match_options = vec![
+                    NyaSelectOption::new("text", t!("dialog.postLoginMatchText")),
+                    NyaSelectOption::new("regex", t!("dialog.postLoginMatchRegex")),
+                    NyaSelectOption::new("immediate", t!("dialog.postLoginMatchImmediate"))
+                        .disabled(multi_branch),
+                ];
+                let selected_match = match candidate.match_mode {
+                    nyaterm_core::PostLoginMatchMode::Text => "text",
+                    nyaterm_core::PostLoginMatchMode::Regex => "regex",
+                    nyaterm_core::PostLoginMatchMode::Immediate => "immediate",
+                };
+                let match_select = self.select_entity(
+                    match_key.clone(),
+                    match_options,
+                    Some(selected_match.to_string()),
+                    false,
+                    cx,
+                );
+                post_login_selects.insert(match_key, match_select);
+
+                let kind_key = format!(
+                    "connection-editor-post-login-step-{step_index}-candidate-{candidate_index}-kind"
+                );
+                let kind_options = vec![
+                    NyaSelectOption::new("literal", t!("dialog.postLoginSendText")),
+                    NyaSelectOption::new("password", t!("dialog.postLoginSendPassword")),
+                    NyaSelectOption::new("otp", t!("dialog.postLoginSendOtp")),
+                ];
+                let selected_kind = match candidate.send {
+                    nyaterm_core::PostLoginSend::Literal(_) => "literal",
+                    nyaterm_core::PostLoginSend::Password { .. } => "password",
+                    nyaterm_core::PostLoginSend::Otp { .. } => "otp",
+                };
+                let kind_select = self.select_entity(
+                    kind_key.clone(),
+                    kind_options,
+                    Some(selected_kind.to_string()),
+                    false,
+                    cx,
+                );
+                post_login_selects.insert(kind_key, kind_select);
+
+                let credential_key = format!(
+                    "connection-editor-post-login-step-{step_index}-candidate-{candidate_index}-credential"
+                );
+                let (options, selected, placeholder) = match &candidate.send {
+                    nyaterm_core::PostLoginSend::Password {
+                        credential_id,
+                        account_id,
+                    } => {
+                        let options = self
+                            .security
+                            .credentials()
+                            .iter()
+                            .flat_map(|entry| entry.prompt_candidates(self.security.passwords()))
+                            .filter(|entry| entry.enabled && entry.has_password)
+                            .map(|entry| {
+                                NyaSelectOption::new(
+                                    format!(
+                                        "password:{}|{}",
+                                        entry.id,
+                                        entry.account_id.clone().unwrap_or_default()
+                                    ),
+                                    if entry.username.is_empty() {
+                                        entry.name.clone()
+                                    } else {
+                                        format!("{} ({})", entry.name, entry.username)
+                                    },
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        let selected = (!credential_id.trim().is_empty()).then(|| {
+                            format!(
+                                "password:{credential_id}|{}",
+                                account_id.as_deref().unwrap_or_default()
+                            )
+                        });
+                        (options, selected, t!("dialog.selectPassword").to_string())
+                    }
+                    nyaterm_core::PostLoginSend::Otp { otp_id } => {
+                        let options = self
+                            .security
+                            .otp_entries()
+                            .iter()
+                            .filter(|entry| entry.has_secret)
+                            .map(|entry| {
+                                let label = if entry.issuer.is_empty() {
+                                    entry.username.clone()
+                                } else if entry.username.is_empty() {
+                                    entry.issuer.clone()
+                                } else {
+                                    format!("{} ({})", entry.issuer, entry.username)
+                                };
+                                NyaSelectOption::new(format!("otp:{}", entry.id), label)
+                            })
+                            .collect::<Vec<_>>();
+                        let selected = (!otp_id.trim().is_empty()).then(|| format!("otp:{otp_id}"));
+                        (options, selected, t!("dialog.selectOtp").to_string())
+                    }
+                    nyaterm_core::PostLoginSend::Literal(_) => (Vec::new(), None, String::new()),
+                };
+                if !options.is_empty() {
+                    let select =
+                        self.select_entity(credential_key.clone(), options, selected, false, cx);
+                    select.update(cx, |select, cx| {
+                        select.set_placeholder(placeholder, cx);
+                    });
+                    post_login_selects.insert(credential_key, select);
+                }
+            }
+        }
         let forwarding_endpoint_fields = self
             .connection_state
             .editor_forwarding_endpoint_fields()
@@ -672,6 +820,10 @@ impl NyaTermApp {
             selects,
             forwarding_endpoint_selects,
             forwarding_endpoint_fields,
+            PostLoginControls {
+                fields: self.connection_state.editor_post_login_fields().clone(),
+                selects: post_login_selects,
+            },
         );
         let targets = self
             .connection_state
@@ -750,8 +902,8 @@ impl NyaTermApp {
             (viewport.1 - 26.).min(680.)
         };
         let wide = width >= 760.;
-        let navigation_width = if wide { 180. } else { 128. };
-        let narrow = width - navigation_width < 500.;
+        let navigation_width = if wide { 188. } else { 136. };
+        let narrow = width - navigation_width < 480.;
         let mut retained = vec![editor.kind];
         if let Some(original) = editor.id.as_ref().and_then(|id| {
             self.connection_state
@@ -1042,27 +1194,12 @@ impl NyaTermApp {
                 })),
             );
 
-        let content = div()
-            .id(SharedString::from(format!(
-                "connection-editor-scroll-{}",
-                editor.section.id()
-            )))
-            .debug_selector(|| "connection-editor-scroll".to_string())
-            .relative()
-            .min_w_0()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, window, cx| {
-                if this.connection_editor_select_menu_is_focused(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .p(px(20.))
+        let section_body = div()
+            .w_full()
+            .max_w(px(640.))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .child(
                 div()
                     .id("connection-editor-section-heading")
@@ -1070,8 +1207,9 @@ impl NyaTermApp {
                     .track_focus(&section_focus)
                     .tab_index(-1)
                     .debug_selector(|| "connection-editor-section-title".to_string())
-                    .text_size(nyaterm_ui::typography::UI_SUBTITLE_REMS)
-                    .font_weight(FontWeight(600.))
+                    .text_size(nyaterm_ui::typography::UI_PAGE_TITLE_REMS)
+                    .font_weight(nyaterm_ui::typography::UI_WEIGHT_HEADING)
+                    .text_color(rgb(palette.text))
                     .child(editor.section.label()),
             )
             .when(editor.section == ConnectionEditorSection::Basic, |this| {
@@ -1170,6 +1308,27 @@ impl NyaTermApp {
                     cx,
                 ))
             });
+
+        let content = div()
+            .id(SharedString::from(format!(
+                "connection-editor-scroll-{}",
+                editor.section.id()
+            )))
+            .debug_selector(|| "connection-editor-scroll".to_string())
+            .relative()
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .on_scroll(cx.listener(|this, _: &gpui::ScrollEvent, window, cx| {
+                if this.connection_editor_select_menu_is_focused(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .when(narrow, |this| this.px_4().py_4())
+            .when(!narrow, |this| this.px_6().py_5())
+            .child(section_body);
         let card = layout::connection_editor_frame(
             layout::ConnectionEditorFrame {
                 palette,
@@ -1225,6 +1384,21 @@ impl NyaTermApp {
             .into_any_element()
         }
     }
+}
+
+// Reuse the editor's sorted groups, omitting the empty and pending choices.
+fn editor_jump_groups(options: &[ConnectionEditorGroupMenuOption]) -> Vec<NyaSelectGroup> {
+    options
+        .iter()
+        .filter(|group| !group.disabled)
+        .filter_map(|group| {
+            Some(NyaSelectGroup::new(
+                group.value.clone()?,
+                group.label.clone(),
+                group.depth,
+            ))
+        })
+        .collect()
 }
 
 fn connection_description_field(

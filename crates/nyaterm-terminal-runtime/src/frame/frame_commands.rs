@@ -34,6 +34,14 @@ pub(super) enum TerminalFrameCommand {
         stream_id: nyaterm_core::automation::stream::StreamId,
         reason: nyaterm_core::automation::stream::StreamEndReason,
     },
+    SetSessionTriggers {
+        session_id: String,
+        generation: u64,
+        rules: Vec<nyaterm_core::automation::trigger_matcher::TriggerMatcherSpec>,
+    },
+    ClearSessionTriggers {
+        session_id: String,
+    },
     ObserveOutput {
         session_id: String,
         condition: super::observation::OutputCondition,
@@ -72,6 +80,11 @@ pub(super) enum TerminalFrameCommand {
         text: String,
     },
     SyntheticOutput {
+        continuation: bool,
+        session_id: String,
+        text: String,
+    },
+    LocalBlock {
         session_id: String,
         text: String,
     },
@@ -155,6 +168,13 @@ pub(super) enum TerminalFrameCommand {
         response_tx:
             oneshot::Sender<Result<TerminalSelectionTextResult, TerminalSelectionTextError>>,
     },
+    RequestLogicalLineSelection {
+        session_id: String,
+        absolute_row: usize,
+        history: nyaterm_terminal::TerminalHistoryState,
+        response_tx:
+            oneshot::Sender<Result<TerminalLineSelectionResult, TerminalSelectionTextError>>,
+    },
     RequestSearch {
         session_id: String,
         purpose: TerminalFrameSearchPurpose,
@@ -171,6 +191,12 @@ pub(super) enum TerminalFrameCommand {
     Fence {
         complete_tx: std::sync::mpsc::SyncSender<()>,
     },
+}
+
+#[derive(Debug)]
+pub struct TerminalLineSelectionResult {
+    pub selection: TerminalSelection,
+    pub history: nyaterm_terminal::TerminalHistoryState,
 }
 
 pub struct TerminalSelectionTextResult {
@@ -587,6 +613,7 @@ pub(super) fn terminal_frame_command_is_fence(_command: &TerminalFrameCommand) -
             | TerminalFrameCommand::DiscardOutputStream { .. }
             | TerminalFrameCommand::DetachOutputStream { .. }
             | TerminalFrameCommand::LocalProgress { .. }
+            | TerminalFrameCommand::LocalBlock { .. }
             | TerminalFrameCommand::SetColorPalette { .. }
             | TerminalFrameCommand::SetCollapsedCommands { .. }
             | TerminalFrameCommand::SetLogicalLineSnapshots { .. }
@@ -643,6 +670,7 @@ pub(super) fn terminal_frame_command_output_bytes(command: &TerminalFrameCommand
         TerminalFrameCommand::Output { data, .. } => data.len(),
         TerminalFrameCommand::DecodedOutput { text, .. }
         | TerminalFrameCommand::SyntheticOutput { text, .. }
+        | TerminalFrameCommand::LocalBlock { text, .. }
         | TerminalFrameCommand::SystemRecording { text, .. } => text.len(),
         _ => 0,
     }

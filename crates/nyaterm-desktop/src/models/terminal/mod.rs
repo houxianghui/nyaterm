@@ -609,6 +609,7 @@ impl TerminalViewState {
         }
         self.frame_snapshot = None;
         self.frame_action_links = None;
+        self.command_blocks = Default::default();
         self.clear_terminal_query_caches();
         self.render_cache.clear();
         // Clearing restarts numbering, but shrinking the gutter would resize
@@ -642,7 +643,7 @@ impl TerminalViewState {
         let previous_history = self.history_state();
         self.observe_line_number_digits(&snapshot);
         if !snapshot.history.alternate_screen {
-            self.command_blocks.retain(&snapshot.command_blocks);
+            self.command_blocks.sync_snapshot(&snapshot);
         }
         let preserved_action_links = action_links.or_else(|| {
             self.frame_action_links
@@ -675,7 +676,7 @@ impl TerminalViewState {
         let previous_history = self.history_state();
         self.observe_line_number_digits(&snapshot);
         if !snapshot.history.alternate_screen {
-            self.command_blocks.retain(&snapshot.command_blocks);
+            self.command_blocks.sync_snapshot(&snapshot);
         }
         let preserved_action_links = action_links.or_else(|| {
             self.frame_action_links
@@ -712,6 +713,7 @@ impl TerminalViewState {
         if let Some(snapshot) = snapshot {
             self.observe_line_number_digits(&snapshot);
             if !snapshot.history.alternate_screen {
+                self.command_blocks.observe_snapshot(&snapshot);
                 self.command_blocks.retain(&snapshot.command_blocks);
             }
             self.detached_history = None;
@@ -815,8 +817,12 @@ impl TerminalViewState {
             return;
         }
         self.observe_line_number_digits(&snapshot);
-        if offset == 0 && !snapshot.history.alternate_screen {
-            self.command_blocks.retain(&snapshot.command_blocks);
+        if !snapshot.history.alternate_screen {
+            if offset == 0 {
+                self.command_blocks.sync_snapshot(&snapshot);
+            } else {
+                self.command_blocks.observe_tracked_snapshot(&snapshot);
+            }
         }
         if offset == 0 {
             self.detached_history = None;
@@ -893,15 +899,7 @@ impl TerminalViewState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KeywordHighlightEditorField {
-    Name,
-    Patterns,
-    ColorDark,
-    ColorLight,
-    BgDark,
-    BgLight,
-}
+pub(crate) use nyaterm_core::keyword_editor::KeywordHighlightEditorField;
 
 /// One of the matching options of a keyword highlight pattern.
 ///
@@ -940,42 +938,6 @@ impl KeywordMatchOption {
             Self::CaseSensitive => "case-sensitive",
             Self::WholeWord => "whole-word",
             Self::Regex => "regex",
-        }
-    }
-}
-
-impl KeywordHighlightEditorField {
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Name => Self::Patterns,
-            Self::Patterns => Self::ColorDark,
-            Self::ColorDark => Self::BgDark,
-            Self::BgDark => Self::ColorLight,
-            Self::ColorLight => Self::BgLight,
-            Self::BgLight => Self::Name,
-        }
-    }
-
-    pub(crate) fn input_key(self) -> &'static str {
-        match self {
-            Self::Name => "name",
-            Self::Patterns => "patterns",
-            Self::ColorDark => "color-dark",
-            Self::ColorLight => "color-light",
-            Self::BgDark => "bg-dark",
-            Self::BgLight => "bg-light",
-        }
-    }
-
-    pub(crate) fn from_input_key(key: &str) -> Option<Self> {
-        match key {
-            "name" => Some(Self::Name),
-            "patterns" => Some(Self::Patterns),
-            "color-dark" => Some(Self::ColorDark),
-            "color-light" => Some(Self::ColorLight),
-            "bg-dark" => Some(Self::BgDark),
-            "bg-light" => Some(Self::BgLight),
-            _ => None,
         }
     }
 }

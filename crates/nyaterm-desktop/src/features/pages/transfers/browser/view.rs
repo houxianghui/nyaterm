@@ -1,5 +1,5 @@
 use super::super::browser_filter::{TransferBrowserFooterStats, transfer_browser_footer_stats};
-use super::super::entry_row::format_browser_file_size;
+
 use super::super::panel::TransferPanel;
 use super::super::{
     TransferBrowserAvailability, TransferBrowserEntryRowPresentation,
@@ -9,19 +9,15 @@ use super::super::{
 };
 use super::helpers::{compact_transfer_footer_button, compact_transfer_footer_button_active};
 use gpui::{
-    AnyElement, Context, IntoElement, KeyDownEvent, ListHorizontalSizingBehavior, MouseButton,
-    MouseDownEvent, SharedString, div, prelude::*, px, rgb, rgba, svg, uniform_list,
+    AnyElement, Context, IntoElement, KeyDownEvent, ListHorizontalSizingBehavior, MouseDownEvent,
+    SharedString, div, prelude::*, px, rgb, svg, uniform_list,
 };
 use nyaterm_core::truncate_preview;
 use nyaterm_file_browser_gpui::transfer_view::actions::{BrowserPath, middle_click_path};
+use nyaterm_file_browser_gpui::transfer_view::browser as view;
 use nyaterm_files::file_browser::listing::FileBrowserSortColumn;
-use nyaterm_ui::{
-    NyaContextMenu, NyaHorizontalScrollbar, NyaSearchInput, NyaUniformListScrollbar, radius_lg,
-    radius_sm,
-};
-use rust_i18n::t;
-
-const FILE_BROWSER_SCROLLBAR_SIZE_PX: f32 = 16.;
+use nyaterm_i18n::t;
+use nyaterm_ui::{NyaContextMenu, NyaSearchInput, radius_sm};
 
 /// The SFTP browser.
 ///
@@ -43,58 +39,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
         let transparent_surface = chrome.transparent_surface;
         let section_header = chrome.transparent_section_header;
         if availability != TransferBrowserAvailability::Browsable {
-            let (title, description) = match availability {
-                TransferBrowserAvailability::UnsupportedSession => (
-                    t!("fileExplorer.unsupportedSession"),
-                    Some(t!("fileExplorer.unsupportedSessionDesc")),
-                ),
-                TransferBrowserAvailability::NoSession
-                | TransferBrowserAvailability::DisconnectedSession => {
-                    (t!("fileExplorer.connectToSession"), None)
-                }
-                TransferBrowserAvailability::Browsable => unreachable!(),
-            };
-
-            return div()
-                .id(SharedString::from("transfer-browser-panel"))
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .bg(transparent_surface)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .px_4()
-                        .gap_1()
-                        .text_center()
-                        .child(
-                            svg()
-                                .size(px(28.))
-                                .flex_none()
-                                .path("icons/fe/folder-off.svg")
-                                .text_color(rgb(palette.text_dimmed)),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                                .text_color(rgb(palette.text_muted))
-                                .child(title),
-                        )
-                        .when_some(description, |this, description| {
-                            this.child(
-                                div()
-                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                                    .text_color(rgb(palette.text_dimmed))
-                                    .child(description),
-                            )
-                        }),
-                );
+            return view::unavailable(availability, palette, transparent_surface);
         }
 
         let can_transfer = availability == TransferBrowserAvailability::Browsable;
@@ -163,18 +108,15 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                 browser.show_hidden_files,
             )
         };
-        let footer_size_text =
-            if footer_stats.selected_item_count > 0 && footer_stats.selected_file_size > 0 {
-                format!(
-                    "{}/{}",
-                    format_browser_file_size(Some(footer_stats.selected_file_size)),
-                    format_browser_file_size(Some(footer_stats.total_file_size))
-                )
-            } else {
-                format_browser_file_size(Some(footer_stats.total_file_size))
-            };
         let search_active = !browser.search.trim().is_empty();
         let search_expanded = browser.search_expanded || search_active;
+        let search_in_header = browser
+            .toolbar_layout
+            .header_ordered(
+                nyaterm_core::models::settings::action_layout::ActionSurface::FileBrowserToolbar
+                    .catalog(),
+            )
+            .contains(&"search");
         let menu_app = panel.app_handle();
         // The field is built where the search is revealed, not here: this is a
         // render path, and `text_input` would create it on the first frame.
@@ -241,21 +183,7 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
             && (browser.cwd_tracking.can_follow() || auto_sync_cwd);
         let external_drop_hover = browser.external_drop_hover;
         let rows: AnyElement = if browser.loading && browser.all_entries.is_empty() {
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px_4()
-                        .py_8()
-                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                        .text_color(rgb(palette.text_dimmed))
-                        .child(t!("fileExplorer.loading")),
-                )
-                .into_any_element()
+            view::loading(palette)
         } else if browser.all_entries.is_empty() {
             if has_parent_entry && browser.error.is_none() {
                 div()
@@ -269,48 +197,10 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                     ))
                     .into_any_element()
             } else {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .px_4()
-                            .py_8()
-                            .gap_1()
-                            .child(if let Some(error) = browser.error.as_deref() {
-                                div()
-                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                                    .text_color(rgb(palette.danger))
-                                    .child(truncate_preview(error, 120))
-                            } else {
-                                div()
-                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(t!("fileExplorer.emptyDirectory"))
-                            }),
-                    )
-                    .into_any_element()
+                view::empty(palette, browser.error.as_deref())
             }
         } else if visible_entries.is_empty() {
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .px_4()
-                        .py_8()
-                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                        .text_color(rgb(palette.text_dimmed))
-                        .child(t!("fileExplorer.noSearchResults")),
-                )
-                .into_any_element()
+            view::no_results(palette)
         } else {
             let parent_count = usize::from(has_parent_entry);
             let total_entries = visible_entries.len() + parent_count;
@@ -406,21 +296,30 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
             .overflow_hidden()
             .bg(transparent_surface)
             .track_focus(&browser.focus)
-            .can_drop(|drag, _, _| drag.is::<gpui::ExternalPaths>())
+            .can_drop({
+                let ordinary_transfer = browser.ordinary_transfer;
+                move |drag, _, _| ordinary_transfer && drag.is::<gpui::ExternalPaths>()
+            })
             .on_drag_move(cx.listener(
-                |panel, event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| panel.with_app(cx, |this, cx| {
-                    this.set_transfer_browser_external_drop_hover(
-                        event.bounds.contains(&event.event.position),
-                        cx,
-                    );
-                }),
+                |panel, event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                    panel.with_app(cx, |this, cx| {
+                        this.set_transfer_browser_external_drop_hover(
+                            event.bounds.contains(&event.event.position),
+                            cx,
+                        );
+                    })
+                },
             ))
-            .on_drop(cx.listener(|panel, paths: &gpui::ExternalPaths, _, cx| panel.with_app(cx, |this, cx| {
-                this.handle_transfer_browser_external_file_drop(paths.paths().to_vec(), cx);
-            })))
-            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| panel.with_app(cx, |this, cx| {
-                this.handle_transfer_browser_key_down(event, window, cx);
-            })))
+            .on_drop(cx.listener(|panel, paths: &gpui::ExternalPaths, _, cx| {
+                panel.with_app(cx, |this, cx| {
+                    this.handle_transfer_browser_external_file_drop(paths.paths().to_vec(), cx);
+                })
+            }))
+            .on_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
+                panel.with_app(cx, |this, cx| {
+                    this.handle_transfer_browser_key_down(event, window, cx);
+                })
+            }))
             .when(can_transfer, |this| {
                 this.child(
                     div()
@@ -432,14 +331,29 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
                         .bg(section_header)
                         .flex()
                         .items_center()
-                        .child(super::toolbar::toolbar(panel, footer_stats.selected_item_count > 0, cx))
-                        .when(search_expanded && !tree_mode, |toolbar| {
-                            toolbar.child(
-                                nyaterm_ui::file_navigation::search_overlay(palette, div().h_full().min_w_0().flex_1().flex().children(search_input))
+                        .child(super::toolbar::toolbar(
+                            panel,
+                            footer_stats.selected_item_count > 0,
+                            cx,
+                        ))
+                        .when(
+                            search_expanded && !tree_mode && !search_in_header,
+                            |toolbar| {
+                                toolbar.child(
+                                    nyaterm_ui::file_navigation::search_overlay(
+                                        palette,
+                                        div()
+                                            .h_full()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .children(search_input),
+                                    )
                                     .id(SharedString::from("transfer-browser-search-overlay"))
                                     .on_click(|_, _, cx| cx.stop_propagation()),
-                            )
-                        }),
+                                )
+                            },
+                        ),
                 )
                 .when(!tree_mode || browser.path_editing, |this| {
                     this.child(super::super::path_bar::transfer_browser_path_row(
@@ -452,267 +366,163 @@ pub(in crate::features::pages::transfers) fn transfer_browser_view(
             .child(if tree_mode {
                 super::super::tree::transfer_tree_view(panel, cx).into_any_element()
             } else {
-                div().flex().flex_1().min_h_0().min_w_0()
-            .child(NyaContextMenu::new_dynamic(
                 div()
-                    .id(SharedString::from("transfer-browser-table-viewport"))
-                    .relative()
+                    .flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .overflow_hidden()
-                    .capture_any_mouse_down(panel.capture_browser_mouse_down(cx))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|panel, _: &MouseDownEvent, window, cx| panel.with_app(cx, |this, cx| {
-                            this.prepare_transfer_browser_current_context_menu(window, cx);
-                        })),
-                    )
                     .child(
-                        div()
-                            .id(SharedString::from("transfer-browser-table-scroll"))
-                            .debug_selector(|| "transfer-browser-table-scroll".into())
-                            .size_full()
-                            .min_w_0()
-                            .overflow_x_scroll()
-                            .overflow_y_hidden()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&browser.horizontal_scroll)
-                            .child(
-                                div()
-                                    .min_w(table_width)
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_0()
-                                            .child(sort_header_cell(
-                                                palette,
-                                                FileBrowserSortColumn::Name,
-                                                t!("fileExplorer.name"),
-                                                column_widths.name,
-                                                sort_header_state,
-                                                cx,
-                                            ))
-                                            .child(sort_header_cell(
-                                                palette,
-                                                FileBrowserSortColumn::Modified,
-                                                t!("fileExplorer.mtime"),
-                                                column_widths.modified,
-                                                sort_header_state,
-                                                cx,
-                                            ))
-                                            .child(sort_header_cell(
-                                                palette,
-                                                FileBrowserSortColumn::Size,
-                                                t!("fileExplorer.size"),
-                                                column_widths.size,
-                                                sort_header_state,
-                                                cx,
-                                            ))
-                                            .child(sort_header_cell(
-                                                palette,
-                                                FileBrowserSortColumn::Permissions,
-                                                t!("fileExplorer.permissions"),
-                                                column_widths.permissions,
-                                                sort_header_state,
-                                                cx,
-                                            ))
-                                            .child(sort_header_cell(
-                                                palette,
-                                                FileBrowserSortColumn::Owner,
-                                                t!("fileExplorer.owner"),
-                                                column_widths.owner,
-                                                sort_header_state,
-                                                cx,
-                                            ))
-                                            .child(sort_header_cell(
-                                                palette,
-                                                FileBrowserSortColumn::Group,
-                                                t!("fileExplorer.group"),
-                                                column_widths.group,
-                                                sort_header_state,
-                                                cx,
-                                            )),
-                                    )
-                                    .child(
-                                        div().relative().flex_1().min_h_0()
-                                            .on_mouse_down(MouseButton::Middle, middle_click_path(Some(BrowserPath::Current), cx))
-                                            .child(rows),
-                                    ),
+                        NyaContextMenu::new_dynamic(
+                            view::table(
+                                view::BrowserTable {
+                                    table_width,
+                                    header_height: sort_header_state.header_height,
+                                    horizontal: &browser.horizontal_scroll,
+                                    vertical: &browser.list_scroll,
+                                    show_list_scrollbar,
+                                    rows,
+                                    header: div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_0()
+                                        .child(sort_header_cell(
+                                            palette,
+                                            FileBrowserSortColumn::Name,
+                                            t!("fileExplorer.name"),
+                                            column_widths.name,
+                                            sort_header_state,
+                                            cx,
+                                        ))
+                                        .child(sort_header_cell(
+                                            palette,
+                                            FileBrowserSortColumn::Modified,
+                                            t!("fileExplorer.mtime"),
+                                            column_widths.modified,
+                                            sort_header_state,
+                                            cx,
+                                        ))
+                                        .child(sort_header_cell(
+                                            palette,
+                                            FileBrowserSortColumn::Size,
+                                            t!("fileExplorer.size"),
+                                            column_widths.size,
+                                            sort_header_state,
+                                            cx,
+                                        ))
+                                        .child(sort_header_cell(
+                                            palette,
+                                            FileBrowserSortColumn::Permissions,
+                                            t!("fileExplorer.permissions"),
+                                            column_widths.permissions,
+                                            sort_header_state,
+                                            cx,
+                                        ))
+                                        .child(sort_header_cell(
+                                            palette,
+                                            FileBrowserSortColumn::Owner,
+                                            t!("fileExplorer.owner"),
+                                            column_widths.owner,
+                                            sort_header_state,
+                                            cx,
+                                        ))
+                                        .child(sort_header_cell(
+                                            palette,
+                                            FileBrowserSortColumn::Group,
+                                            t!("fileExplorer.group"),
+                                            column_widths.group,
+                                            sort_header_state,
+                                            cx,
+                                        ))
+                                        .into_any_element(),
+                                },
+                                panel.capture_browser_mouse_down(cx),
+                                cx.listener(|panel, _: &MouseDownEvent, window, cx| {
+                                    panel.with_app(cx, |this, cx| {
+                                        this.prepare_transfer_browser_current_context_menu(
+                                            window, cx,
+                                        );
+                                    })
+                                }),
+                                middle_click_path(Some(BrowserPath::Current), cx),
                             ),
-                    )
-                    .when(show_list_scrollbar, |this| {
-                        this.child(
-                            // Spans the row viewport rather than just the track strip:
-                            // the bar's hitbox is what hover-to-reveal watches, and it
-                            // also makes the thumb proportional to the real viewport.
-                            // `Scrollbar::vertical` still lays its track at the right edge.
-                            div()
-                                .absolute()
-                                .top(px(sort_header_state.header_height))
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .child(NyaUniformListScrollbar::new(
-                                    "transfer-browser-vertical-scrollbar",
-                                    &browser.list_scroll,
-                                )),
+                            // Items are still built on the app, and still only when the menu
+                            // opens, reached weakly rather than held.
+                            move |_, cx| {
+                                menu_app
+                                    .update(cx, |this, cx| {
+                                        this.transfer_browser_context_menu_items(cx)
+                                    })
+                                    .unwrap_or_default()
+                            },
                         )
-                    })
-                    .child(
-                        // Also viewport-spanning, and it keeps the header so hovering the
-                        // column titles reveals the bar too. Inset by a full track width
-                        // on the right: the two axes are independent `Scrollbar` elements,
-                        // so the vendor's own corner-avoidance does not apply.
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .right(px(FILE_BROWSER_SCROLLBAR_SIZE_PX))
-                            .child(NyaHorizontalScrollbar::new(
-                                "transfer-browser-horizontal-scrollbar",
-                                &browser.horizontal_scroll,
-                            )),
-                    ),
-                // Items are still built on the app, and still only when the menu
-                // opens, reached weakly rather than held.
-                move |_, cx| {
-                    menu_app
-                        .update(cx, |this, cx| this.transfer_browser_context_menu_items(cx))
-                        .unwrap_or_default()
-                },
-            )
-            // Match the Tauri file-explorer menu width (w-52 / min-w-[200px]);
-            // 208px is the 13rem (w-52) equivalent so labels and shortcuts do not
-            // reflow between items when the menu opens.
-            .min_width(px(208.)))
-            .into_any_element()
+                        // Match the Tauri file-explorer menu width (w-52 / min-w-[200px]);
+                        // 208px is the 13rem (w-52) equivalent so labels and shortcuts do not
+                        // reflow between items when the menu opens.
+                        .min_width(px(208.)),
+                    )
+                    .into_any_element()
             })
             // Tauri FileExplorer footer: totals left, cwd sync / send icons right.
-            .child(
+            .child(view::footer(
+                palette,
+                transparent_surface,
+                browser.loading,
+                browser.all_entries.len(),
+                browser.error.as_deref(),
+                footer_stats,
                 div()
-                    .h(px(28.))
-                    .flex_none()
-                    .px_2()
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .bg(transparent_surface)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
-                            .text_color(rgb(palette.text_muted))
-                            .when(browser.loading, |this| this.child(format!("{} · {}", t!("fileExplorer.loading"), browser.all_entries.len())))
-                            .when_some(browser.error.as_ref(), |this, error| this.child(truncate_preview(error, 120)))
-                            .when(
-                                !browser.loading
-                                    && browser.error.is_none()
-                                    && footer_stats.total_item_count > 0,
-                                |this| {
-                                    this.child(if footer_stats.selected_item_count > 0 {
-                                        t!("fileExplorer.selectedItems", selected = footer_stats.selected_item_count.to_string(),, total = footer_stats.total_item_count.to_string(),)
-                                    } else {
-                                        t!("fileExplorer.totalItems", count = footer_stats.total_item_count.to_string(),)
-                                    })
-                                    .child(footer_size_text)
-                                },
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_0()
-                            .child(compact_transfer_footer_button(
-                                palette,
-                                "transfer-browser-footer-sync-cwd",
-                                "icons/fe/folder-sync.svg",
-                                t!(browser.cwd_tracking.hint_key()),
-                                can_transfer && browser.cwd_tracking == crate::models::transfer_ui::TransferCwdTracking::Ready,
-                                cx.listener(|panel, _, _window, cx| panel.with_app(cx, |this, cx| {
-                                    this.start_transfer_sync_cwd_job(cx);
-                                })),
-                            ))
-                            .child(compact_transfer_footer_button_active(
-                                    palette,
-                                    "transfer-browser-footer-auto-sync",
-                                    "icons/fe/sync.svg",
-                                    if browser.cwd_tracking.can_follow() && browser.connection_id.is_some() {
-                                        t!("fileExplorer.autoSyncTerminalPath")
-                                    } else if browser.connection_id.is_some() {
-                                        t!(browser.cwd_tracking.hint_key())
-                                    } else {
-                                        t!("fileExplorer.cwdTrackingUnavailable")
-                                    },
-                                    auto_sync_cwd,
-                                    auto_cwd_tracking_available,
-                                    cx.listener(|panel, _, _window, cx| panel.with_app(cx, |this, cx| {
-                                        this.toggle_transfer_browser_auto_sync_cwd(cx);
-                                    })),
-                                ))
-                            .child(compact_transfer_footer_button(
-                                palette,
-                                "transfer-browser-footer-send-path",
-                                "icons/fe/send-path.svg",
-                                t!("fileExplorer.sendToTerminal"),
-                                true,
-                                cx.listener(|panel, _, window, cx| panel.with_app(cx, |this, cx| {
-                                    this.send_current_transfer_browser_path_to_terminal(window, cx);
-                                })),
-                            )),
-                    ),
-            )
+                    .gap_0()
+                    .child(compact_transfer_footer_button(
+                        palette,
+                        "transfer-browser-footer-sync-cwd",
+                        "icons/fe/folder-sync.svg",
+                        t!(browser.cwd_tracking.hint_key()),
+                        can_transfer
+                            && browser.cwd_tracking
+                                == crate::models::transfer_ui::TransferCwdTracking::Ready,
+                        cx.listener(|panel, _, _window, cx| {
+                            panel.with_app(cx, |this, cx| {
+                                this.start_transfer_sync_cwd_job(cx);
+                            })
+                        }),
+                    ))
+                    .child(compact_transfer_footer_button_active(
+                        palette,
+                        "transfer-browser-footer-auto-sync",
+                        "icons/fe/sync.svg",
+                        if browser.cwd_tracking.can_follow() && browser.connection_id.is_some() {
+                            t!("fileExplorer.autoSyncTerminalPath")
+                        } else if browser.connection_id.is_some() {
+                            t!(browser.cwd_tracking.hint_key())
+                        } else {
+                            t!("fileExplorer.cwdTrackingUnavailable")
+                        },
+                        auto_sync_cwd,
+                        auto_cwd_tracking_available,
+                        cx.listener(|panel, _, _window, cx| {
+                            panel.with_app(cx, |this, cx| {
+                                this.toggle_transfer_browser_auto_sync_cwd(cx);
+                            })
+                        }),
+                    ))
+                    .child(compact_transfer_footer_button(
+                        palette,
+                        "transfer-browser-footer-send-path",
+                        "icons/fe/send-path.svg",
+                        t!("fileExplorer.sendToTerminal"),
+                        true,
+                        cx.listener(|panel, _, window, cx| {
+                            panel.with_app(cx, |this, cx| {
+                                this.send_current_transfer_browser_path_to_terminal(window, cx);
+                            })
+                        }),
+                    ))
+                    .into_any_element(),
+            ))
             .when(external_drop_hover, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_2()
-                        .rounded(radius_lg())
-                        .border_2()
-                        .border_color(rgb(palette.link))
-                        .bg(rgba(0x3b82f624))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .max_w(px(340.))
-                                .rounded(radius_lg())
-                                .border_1()
-                                .border_color(rgb(palette.link))
-                                .bg(rgb(palette.surface))
-                                .px_6()
-                                .py_4()
-                                .shadow_lg()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight(700.))
-                                        .text_color(rgb(palette.text))
-                                        .child(t!("fileExplorer.externalDropOverlayTitle")),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(palette.text_muted))
-                                        .child(t!("fileExplorer.externalDropOverlayHint")),
-                                ),
-                        ),
-                )
+                this.child(view::external_drop(palette, browser.local_backend))
             })
     }
 }

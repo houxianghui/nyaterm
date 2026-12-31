@@ -3,7 +3,7 @@ use crate::features::pages::settings::settings_preference_toggle_row;
 use crate::features::pages::settings::{
     settings_preference_row, settings_preference_rows, settings_preference_section,
 };
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, FontWeight, IntoElement, SharedString, Window, div,
@@ -59,17 +59,14 @@ impl SettingsPanel {
         .into_any_element()
     }
 
-    pub(in crate::features) fn cloud_sync_input(
+    fn cloud_sync_input(
         &mut self,
-        _id: &'static str,
         label: impl Into<SharedString>,
-        value: String,
         field: CloudSyncInputField,
-        cx: &mut Context<Self>,
     ) -> AnyElement {
         let label: SharedString = label.into();
         let enabled = self.cloud_sync_form_enabled();
-        let _ = (value, cx);
+
         let input_id = format!("cloud-sync.input.{}", field.input_key());
         let selector = format!("cloud-provider-field-{}", field.input_key());
         // These fields already receive their labels from the shared settings row.
@@ -327,122 +324,7 @@ impl SettingsPanel {
             .last_synced_at_ms
             .map(format_history_timestamp_ms)
             .unwrap_or_else(|| t!("settings.never").to_string());
-        let webdav_password_value = self
-            .cloud_sync
-            .secret_draft()
-            .webdav_password
-            .expose_secret()
-            .to_owned();
-        let s3_access_key_value = self
-            .cloud_sync
-            .secret_draft()
-            .s3_access_key_id
-            .expose_secret()
-            .to_owned();
-        let s3_secret_key_value = self
-            .cloud_sync
-            .secret_draft()
-            .s3_secret_access_key
-            .expose_secret()
-            .to_owned();
-        let s3_session_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .s3_session_token
-            .expose_secret()
-            .to_owned();
-        let google_drive_access_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .google_drive_access_token
-            .expose_secret()
-            .to_owned();
-        let google_drive_refresh_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .google_drive_refresh_token
-            .expose_secret()
-            .to_owned();
-        let google_drive_client_secret_value = self
-            .cloud_sync
-            .secret_draft()
-            .google_drive_client_secret
-            .expose_secret()
-            .to_owned();
-        let onedrive_access_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .onedrive_access_token
-            .expose_secret()
-            .to_owned();
-        let onedrive_refresh_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .onedrive_refresh_token
-            .expose_secret()
-            .to_owned();
-        let onedrive_client_secret_value = self
-            .cloud_sync
-            .secret_draft()
-            .onedrive_client_secret
-            .expose_secret()
-            .to_owned();
-        let aliyun_drive_access_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .aliyun_drive_access_token
-            .expose_secret()
-            .to_owned();
-        let aliyun_drive_refresh_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .aliyun_drive_refresh_token
-            .expose_secret()
-            .to_owned();
-        let aliyun_drive_client_secret_value = self
-            .cloud_sync
-            .secret_draft()
-            .aliyun_drive_client_secret
-            .expose_secret()
-            .to_owned();
-        let gitee_token_value = self
-            .cloud_sync
-            .secret_draft()
-            .gitee_token
-            .expose_secret()
-            .to_owned();
-        let provider_fields = match active_cloud_provider.as_str() {
-            "webdav" => self.cloud_sync_webdav_provider_fields(webdav_password_value, cx),
-            "s3" => self.cloud_sync_s3_provider_fields(
-                s3_access_key_value,
-                s3_secret_key_value,
-                s3_session_token_value,
-                cx,
-            ),
-            "google_drive" => self.cloud_sync_oauth_provider_fields(
-                "google_drive",
-                google_drive_access_token_value,
-                google_drive_refresh_token_value,
-                google_drive_client_secret_value,
-                cx,
-            ),
-            "onedrive" => self.cloud_sync_oauth_provider_fields(
-                "onedrive",
-                onedrive_access_token_value,
-                onedrive_refresh_token_value,
-                onedrive_client_secret_value,
-                cx,
-            ),
-            "aliyun_drive" => self.cloud_sync_aliyun_provider_fields(
-                aliyun_drive_access_token_value,
-                aliyun_drive_refresh_token_value,
-                aliyun_drive_client_secret_value,
-                cx,
-            ),
-            "gitee_snippet" => self.cloud_sync_gitee_provider_fields(gitee_token_value, cx),
-            "github_gist" => self.cloud_sync_github_provider_fields(cx),
-            _ => div().into_any_element(),
-        };
+        let provider_fields = self.cloud_sync_provider_fields(&active_cloud_provider, cx);
 
         div()
             .flex()
@@ -551,11 +433,8 @@ impl SettingsPanel {
                                 t!("settings.deviceName"),
                                 None,
                                 self.cloud_sync_input(
-                                    "cloud-sync-device-name",
                                     t!("settings.deviceName"),
-                                    self.cloud_sync.settings().device_name.clone(),
                                     CloudSyncInputField::DeviceName,
-                                    cx,
                                 ),
                             )
                             .into_any_element(),
@@ -566,13 +445,10 @@ impl SettingsPanel {
                             settings_form_row(
                                 palette,
                                 t!("settings.remoteNamespace"),
-                                Some(SharedString::from(t!("settings.remoteNamespaceDesc"))),
+                                None,
                                 self.cloud_sync_input(
-                                    "cloud-sync-remote-root",
                                     t!("settings.remoteNamespace"),
-                                    self.cloud_sync.settings().remote_root.clone(),
                                     CloudSyncInputField::RemoteRoot,
-                                    cx,
                                 ),
                             )
                             .into_any_element(),
@@ -617,7 +493,7 @@ impl SettingsPanel {
                                 palette,
                                 self.content_width,
                                 t!("settings.autoPushOnChange"),
-                                Some(SharedString::from(t!("settings.autoPushOnChangeDesc"))),
+                                None,
                                 settings_switch_with_enabled(
                                     palette,
                                     "cloud-auto-push",
@@ -637,7 +513,7 @@ impl SettingsPanel {
                                 palette,
                                 self.content_width,
                                 t!("settings.autoPullRemoteChanges"),
-                                Some(SharedString::from(t!("settings.autoPullRemoteChangesDesc"))),
+                                None,
                                 settings_switch_with_enabled(
                                     palette,
                                     "cloud-auto-pull-remote-changes",
@@ -657,7 +533,7 @@ impl SettingsPanel {
                                 palette,
                                 self.content_width,
                                 t!("settings.syncDebounceSeconds"),
-                                Some(SharedString::from(t!("settings.syncDebounceSecondsDesc"))),
+                                None,
                                 self.existing_number_input_box("cloud-sync.number.debounce"),
                             )
                             .into_any_element(),
@@ -785,12 +661,67 @@ impl SettingsPanel {
                                     cx.listener(|this, _, window, cx| {
                                         this.prompt_provider_cloud_sync_pull(window, cx);
                                     }),
+                                ))
+                                .child(cloud_sync_action_button(
+                                    palette,
+                                    "settings-provider-cloud-sync-repair",
+                                    t!("settings.syncRepairScan"),
+                                    can_run_enabled_actions,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.with_app(cx, |app, cx| {
+                                            app.scan_cloud_sync_pointer_repair(cx);
+                                        });
+                                    }),
                                 )),
                         ),
                 )
                 .into_any_element(),
                 cx,
             ))
+            .when_some(
+                self.cloud_sync.compatibility_repair_candidates.clone(),
+                |page, candidates| {
+                    page.child(settings_search_item(
+                        "settings.syncPointerRepairCandidates",
+                        settings_form_section(
+                            palette,
+                            Some(t!(
+                                "settings.syncRepairMultipleCandidates",
+                                count = candidates.len()
+                            )),
+                            None,
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .children(candidates.iter().map(|candidate| {
+                                    let pointer = candidate.pointer.clone();
+                                    let revision = pointer.revision_id.clone();
+                                    let label = format!(
+                                        "{} · {} · {} · {} · {} bytes",
+                                        pointer.revision_id,
+                                        pointer.device_id,
+                                        pointer.created_at_ms,
+                                        pointer.payload_hash.chars().take(12).collect::<String>(),
+                                        candidate.bytes
+                                    );
+                                    settings_button(
+                                        format!("settings-sync-repair-{}", revision),
+                                        label,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.with_app(cx, |app, cx| {
+                                                app.repair_cloud_sync_pointer(revision.clone(), cx);
+                                            });
+                                        }),
+                                    )
+                                    .disabled(!can_run_enabled_actions)
+                                })),
+                        )
+                        .into_any_element(),
+                        cx,
+                    ))
+                },
+            )
             .child(settings_search_item(
                 "settings.syncConflictSection",
                 settings_form_section(

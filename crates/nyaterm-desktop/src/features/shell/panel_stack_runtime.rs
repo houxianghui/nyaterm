@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -633,11 +633,17 @@ impl NyaTermApp {
         }
 
         if Self::is_exclusive_panel_id(&id) {
-            let active = match side {
-                PanelSide::Left => self.shell.panels.active_left,
-                PanelSide::Right => self.shell.panels.active_right,
+            let (active, collapsed) = match side {
+                PanelSide::Left => (
+                    self.shell.panels.active_left,
+                    self.shell.panels.left_collapsed,
+                ),
+                PanelSide::Right => (
+                    self.shell.panels.active_right,
+                    self.shell.panels.right_collapsed,
+                ),
             };
-            if active == Some(item) {
+            if active == Some(item) && !collapsed {
                 // Dismiss exclusive overlay to stack.
                 let fallback = self
                     .side_open_panel_ids(side)
@@ -969,6 +975,8 @@ impl NyaTermApp {
                     .i18n_key()
                     .map(|key| t!(key))
                     .unwrap_or_else(|| Cow::Borrowed(panel.panel_title()));
+                let full_width_search =
+                    panel == NavItem::Transfers && self.transfer_browser_header_search_active(cx);
                 let actions = self.side_panel_header_actions(panel, cx);
                 let palette = self.theme_palette();
                 let (meta, body) = self.side_panel_content(side, panel, window, cx);
@@ -983,7 +991,14 @@ impl NyaTermApp {
                         .flex_col()
                         .overflow_hidden()
                         .child(measurement)
-                        .child(self.side_panel_header(panel, title, meta, palette, actions))
+                        .child(self.side_panel_header(
+                            panel,
+                            title,
+                            meta,
+                            palette,
+                            actions,
+                            full_width_search,
+                        ))
                         .child(div().flex_1().min_h_0().overflow_hidden().child(body)),
                 );
                 if index + 1 < count {
@@ -1014,6 +1029,8 @@ impl NyaTermApp {
             .i18n_key()
             .map(|key| t!(key))
             .unwrap_or_else(|| Cow::Borrowed(panel.panel_title()));
+        let full_width_search =
+            panel == NavItem::Transfers && self.transfer_browser_header_search_active(cx);
         let actions = self.side_panel_header_actions(panel, cx);
         // Floating controls share the header's layout instead of covering its
         // metadata or feature actions from an absolutely positioned overlay.
@@ -1038,7 +1055,7 @@ impl NyaTermApp {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.side_panel_header(panel, title, meta, palette, actions))
+            .child(self.side_panel_header(panel, title, meta, palette, actions, full_width_search))
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))
     }
 
@@ -1049,8 +1066,23 @@ impl NyaTermApp {
         meta: SharedString,
         palette: ThemePalette,
         actions: Option<AnyElement>,
+        full_width_search: bool,
     ) -> AnyElement {
         let background = self.shell_transparent_color(palette.section_header);
+        if full_width_search {
+            return div()
+                .h(px(self.effective_ui_metrics().panel_header_height()))
+                .flex_none()
+                .flex()
+                .items_center()
+                .px(px(self.effective_ui_metrics().panel_padding()))
+                .py(px(3.))
+                .border_b_1()
+                .border_color(rgb(palette.border))
+                .bg(background)
+                .when_some(actions, |this, actions| this.child(actions))
+                .into_any_element();
+        }
         if panel == NavItem::AiAssistant {
             conversation_panel_header_with_actions_with_metrics(
                 self.ai_header_presentation().conversation_title,
@@ -1088,7 +1120,7 @@ impl NyaTermApp {
                 (meta, body)
             }
             NavItem::Recording => {
-                let model = self.recording_sessions_panel_model();
+                let model = self.recording_sessions_panel_model(cx);
                 let meta = SharedString::from(model.count_label());
                 let body = self.recording_panel(model, cx).into_any_element();
                 (meta, body)
@@ -1170,9 +1202,6 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let count = match panel {
-            NavItem::Connections if !self.connection_state.connections().is_empty() => {
-                Some(self.connection_state.connections().len())
-            }
             NavItem::Tunnels => Some(match self.connection_state.network_active_tab() {
                 NetworkTab::Tunnels => self.tunnel_state.tunnels().len(),
                 NetworkTab::Proxies => self.tunnel_state.proxies().len(),
@@ -1197,6 +1226,11 @@ impl NyaTermApp {
             );
         }
         match panel {
+            NavItem::Connections => Some(
+                self.connection_panel
+                    .update(cx, |panel, cx| panel.header_actions(cx))
+                    .into_any_element(),
+            ),
             NavItem::Plugins => Some(
                 self.plugins
                     .panel
@@ -1212,6 +1246,10 @@ impl NyaTermApp {
                 });
                 can_browse.then(|| {
                     let palette = self.theme_palette();
+                    let browser_actions = self.transfer_browser_header_actions(cx);
+                    if self.transfer_browser_header_search_active(cx) {
+                        return browser_actions.unwrap_or_else(|| div().into_any_element());
+                    }
                     let sudo = self.session.active_id().and_then(|session| {
                         let status = self.file_sudo_status(session);
                         (self.file_sudo_available(session) || status.is_sudo()).then(|| {
@@ -1241,6 +1279,7 @@ impl NyaTermApp {
                         .flex()
                         .items_center()
                         .gap_1()
+                        .children(browser_actions)
                         .children(sudo)
                         .child(header_svg_icon_button(
                             self.effective_ui_metrics(),
@@ -1817,7 +1856,7 @@ mod tests {
         let _cleanup = TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, test_dir.path(), "stats-header-test");
         app.update(&mut cx, |app, cx| app.sync_component_theme(cx));
-        let (_, cx) = cx.add_window_view(|_, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|_, cx| {
             cx.observe(&app, |_, _, cx| cx.notify()).detach();
             StatsHeaderFixture(app.clone())
         });
@@ -1868,7 +1907,7 @@ mod tests {
         let _cleanup = TestAppCleanup::new(&cx);
         let app = app_with_visible_local_session(&mut cx, test_dir.path(), "header-test");
         app.update(&mut cx, |app, cx| app.sync_component_theme(cx));
-        let (fixture, cx) = cx.add_window_view(|_, cx| {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, cx| {
             cx.observe(&app, |_, _, cx| cx.notify()).detach();
             AiPanelHeaderFixture {
                 app: app.clone(),
@@ -1947,7 +1986,7 @@ mod tests {
                 cx.update(|_, cx| {
                     assert_eq!(
                         app.read(cx).ai_header_presentation().conversation_title,
-                        rust_i18n::t!("ai.newChat")
+                        nyaterm_i18n::t!("ai.newChat")
                     );
                 });
             }
@@ -1996,7 +2035,7 @@ mod tests {
             app.shell.chrome.activity_bar_layout.left_bottom.clear();
             app.shell.chrome.activity_bar_layout.right_bottom.clear();
         });
-        let (fixture, cx) = cx.add_window_view(|_, _| PanelStackFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, _| PanelStackFixture {
             app: app.clone(),
             side: PanelSide::Left,
             height: 301.,
@@ -2094,7 +2133,7 @@ mod tests {
             );
             app.ai.cancel_chat_and_agent();
         });
-        let (fixture, cx) = cx.add_window_view(|_, _| FloatingPanelFixture {
+        let (fixture, ref mut cx) = cx.add_window_view(|_, _| FloatingPanelFixture {
             app: app.clone(),
             width: 320.,
             side: PanelSide::Left,

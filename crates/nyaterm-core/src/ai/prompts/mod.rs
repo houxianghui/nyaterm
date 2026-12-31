@@ -84,13 +84,12 @@ struct Actions {
     custom_file_action: String,
 }
 
-const ASK_JSON: &str = r#"{"text":"","commandCards":[{"id":"","title":"","command":"","explanation":"","riskLevel":"low|medium|high|critical","riskReason":"","expectedEffect":"","rollback":"","category":""}]}"#;
 const JSON_ACTION: &str = r#"{"action":"tool_name","arguments":{},"thought":""}"#;
 const LEGACY_JSON_ACTION: &str = r#"{"thought":"","action":"execute_command","command":"","riskLevel":"low|medium|high|critical","riskReason":"","targetTerminalSessionId":""}
 {"thought":"","action":"final_answer","answer":""}"#;
 
 pub(super) fn catalog(language: &str) -> &'static Catalog {
-    static CATALOGS: OnceLock<[Catalog; 7]> = OnceLock::new();
+    static CATALOGS: OnceLock<[Catalog; 8]> = OnceLock::new();
     let catalogs = CATALOGS.get_or_init(|| {
         [
             include_str!("en.json"),
@@ -100,15 +99,13 @@ pub(super) fn catalog(language: &str) -> &'static Catalog {
             include_str!("ko.json"),
             include_str!("fr.json"),
             include_str!("pt-BR.json"),
+            include_str!("ru.json"),
         ]
         .map(|source| {
             let mut c: Catalog = serde_json::from_str(source).expect("bundled AI prompt catalog");
-            c.ask_system = format!(
-                "{}\n{ASK_JSON}",
-                [&c.role, &c.safety, &c.language, &c.noninteractive, &c.ask]
-                    .map(String::as_str)
-                    .join("\n\n")
-            );
+            c.ask_system = [&c.role, &c.safety, &c.language, &c.noninteractive, &c.ask]
+                .map(String::as_str)
+                .join("\n\n");
             c.agent_system = [
                 &c.agent,
                 &c.safety,
@@ -151,6 +148,7 @@ fn locale_index(language: &str) -> usize {
         "ko" => 4,
         "fr" => 5,
         "pt" => 6,
+        "ru" => 7,
         _ => 0,
     }
 }
@@ -208,8 +206,12 @@ pub(super) fn run_guidance(request: &AiChatRequest) -> String {
     let c = catalog(&request.options.language);
     let mut text = format!(
         "\n\n{}",
-        c.remaining
-            .replace("{count}", &context.remaining_steps.to_string())
+        c.remaining.replace(
+            "{count}",
+            &context
+                .remaining_steps
+                .map_or_else(|| "∞".to_string(), |n| n.to_string())
+        )
     );
     if request.options.agent_protocol_repair {
         text.push_str(&format!(
@@ -291,8 +293,12 @@ pub(super) fn user_prompt(request: &AiChatRequest, settings: &AiSettings, agent:
             text.push_str(&format!(
                 "\n{}{}\n{}:\n",
                 c.harness,
-                c.remaining
-                    .replace("{count}", &context.remaining_steps.to_string()),
+                c.remaining.replace(
+                    "{count}",
+                    &context
+                        .remaining_steps
+                        .map_or_else(|| "∞".to_string(), |n| n.to_string())
+                ),
                 l.tools
             ));
             for tool in super::harness::AgentToolRegistry::available_tools(request) {

@@ -12,6 +12,7 @@ use crate::features::commands::{
 use crate::features::connections::{ConnectionFeatureFocus, ConnectionFeatureState};
 use crate::features::file_manager::FileManagerFeatureState;
 use crate::features::mcp::McpHostFeatureState;
+use crate::features::monitoring::MonitoringFeatureState;
 use crate::features::networktools::NetworkToolsFeatureState;
 use crate::features::notes::{NotesFeatureState, NotesPanel};
 use crate::features::pages::connections::panel::ConnectionPanel;
@@ -45,11 +46,11 @@ use crate::terminal::initial_terminal_screen;
 use gpui::{AppContext as _, Context};
 use nyaterm_core::{AppRuntime, WorkspaceUiState, uuid};
 use nyaterm_files::sftp_transfer_types::SftpDuplicatePolicy;
+use nyaterm_i18n::t;
 use nyaterm_store::BootstrapSnapshot;
 #[cfg(test)]
 use nyaterm_store::{LoadBootstrap, StoreConfig, StoreRuntime};
 use nyaterm_terminal::TerminalOutputDecoder;
-use rust_i18n::t;
 use std::collections::HashMap;
 use std::sync::Arc;
 impl NyaTermApp {
@@ -93,6 +94,7 @@ impl NyaTermApp {
         apply_workspace_ui_to_settings(&mut bootstrap.settings, &workspace_ui);
         let BootstrapSnapshot {
             database_path,
+            monitoring_dashboards,
             custom_icons,
             connections,
             skipped_connections,
@@ -107,6 +109,7 @@ impl NyaTermApp {
             proxy_groups,
             quick_commands,
             quick_command_categories,
+            terminal_macros,
             command_history,
             keyword_highlights,
             settings,
@@ -383,6 +386,7 @@ impl NyaTermApp {
             commands: CommandFeatureState::new(CommandFeatureInit {
                 commands: quick_commands,
                 categories: quick_command_categories,
+                terminal_macros,
                 history: command_history,
                 sort_mode: quick_command_sort_mode_from_setting(&settings.ui_quick_cmd_sort_mode),
                 view_mode: quick_view_mode,
@@ -430,6 +434,7 @@ impl NyaTermApp {
             ),
             ai_panel,
             mcp,
+            monitoring: MonitoringFeatureState::new(monitoring_dashboards, cx),
             transfer: TransferFeatureState::new(
                 ".".to_string(),
                 String::new(),
@@ -550,9 +555,14 @@ impl NyaTermApp {
                 proxies,
                 proxy_groups,
             )),
+            import_session_table: None,
+            import_account_table: None,
+            import_credential_table: None,
+            import_result_table: None,
             #[cfg(test)]
             _test_config_dir: None,
         };
+        app.monitoring.start_event_drain(cx);
         app.remote_ops
             .set_stats_view_mode(workspace_ui.stats_view_mode.clone());
         app.restore_workspace_layout_profiles(workspace_ui.layout_profiles.clone());
@@ -568,6 +578,7 @@ impl NyaTermApp {
         app.ensure_settings_tab_inputs(crate::models::SettingsTab::General, cx);
         app.sync_quick_command_selected_category(cx);
         app.refresh_command_shortcuts();
+        app.apply_page_scroll_overlap(cx);
         // Portable installations can move between releases or directories. The
         // persisted preference is local to this device, so repair the Run entry
         // against the executable that actually started this process.

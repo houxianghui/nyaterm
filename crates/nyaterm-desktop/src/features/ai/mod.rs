@@ -49,5 +49,5 @@ pub(in crate::features) fn reasoning_effort_label(
         AiReasoningEffort::Max => "ai.reasoningEffort.max",
         AiReasoningEffort::Ultra => "ai.reasoningEffort.ultra",
     };
-    rust_i18n::t!(key).to_string()
+    nyaterm_i18n::t!(key).to_string()
 }

@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext as _, Context, Entity, IntoElement, KeyUpEvent, Keystroke, MouseDownEvent,
-    MouseMoveEvent, Render, TestAppContext, Window, div, point, prelude::*, px,
+    AppContext as _, Context, Entity, IntoElement, MouseDownEvent, MouseMoveEvent, Render,
+    TestAppContext, Window, div, point, prelude::*, px,
 };
 use nyaterm_core::{AppRuntime, RuntimeMode, test_support::TestTempDir};
 
@@ -44,7 +44,7 @@ fn send_interval_input_preserves_long_decimal_values_after_blur_and_locks_during
         app.send_command.apply_draft("one\ntwo".into());
     });
     let fixture_app = app.clone();
-    let (_, cx) = cx.add_window_view(move |_, cx| {
+    let (_, ref mut cx) = cx.add_window_view(move |_, cx| {
         cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
         CommandPanelFixture {
             app: fixture_app,
@@ -112,7 +112,7 @@ fn command_panel_keeps_editor_and_action_inside_empty_workspace_at_all_sizes() {
         app.set_bottom_panel_mode(BottomPanelMode::CommandSend);
     });
     let fixture_app = app.clone();
-    let (fixture, cx) = cx.add_window_view(move |_, cx| {
+    let (fixture, ref mut cx) = cx.add_window_view(move |_, cx| {
         cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
         CommandPanelFixture {
             app: fixture_app,
@@ -220,11 +220,11 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
 
     crate::preload_i18n().unwrap();
     assert_eq!(
-        rust_i18n::t!("serialSend.chooseSessions", locale = "zh-CN"),
+        nyaterm_i18n::t!("serialSend.chooseSessions", locale = "zh-CN"),
         "选择会话"
     );
     assert_eq!(
-        rust_i18n::t!("serialSend.selectedTargets", locale = "zh-CN", count = 2),
+        nyaterm_i18n::t!("serialSend.selectedTargets", locale = "zh-CN", count = 2),
         "已选 2 个会话"
     );
     let root = TestConfigDir::new("nyaterm-send-target-picker");
@@ -240,7 +240,7 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
         app.set_send_command_target(SendCommandTarget::Current, cx);
     });
     let fixture_app = app.clone();
-    let (fixture, cx) = cx.add_window_view(move |_, cx| {
+    let (fixture, ref mut cx) = cx.add_window_view(move |_, cx| {
         cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
         CommandPanelFixture {
             app: fixture_app,
@@ -248,6 +248,7 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
         }
     });
     for width in [1200., 420.] {
+        cx.simulate_resize(gpui::size(px(width), px(760.)));
         fixture.update(cx, |fixture, cx| {
             fixture.width = width;
             cx.notify();
@@ -342,27 +343,29 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
             };
             assert_eq!(selection.ids().len(), 2);
         });
-        cx.update(|window, cx| {
-            _ = window.draw(cx);
-        });
-        let clear = cx.debug_bounds("send-command.target-clear-action").unwrap();
-        cx.simulate_click(clear.center(), Modifiers::default());
-        cx.run_until_parked();
-        app.read_with(cx, |app, _| {
-            assert!(app.send_command_target_session_ids().is_empty())
-        });
-        for _ in 0..3 {
+        // The popover follows the trigger as its summary changes width. Let
+        // layout settle before reading each button's pointer target.
+        for (selector, expected) in [
+            ("send-command.target-clear-action", &[][..]),
+            ("send-command.target-all-action", &["first", "second"][..]),
+        ] {
+            cx.run_until_parked_with_frame();
             cx.update(|window, cx| {
                 _ = window.draw(cx);
             });
+            let action = cx.debug_bounds(selector).unwrap();
+            cx.simulate_mouse_move(action.center(), None, Modifiers::default());
+            cx.run_until_parked_with_frame();
+            let action = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(action.center(), Modifiers::default());
+            app.read_with(cx, |app, _| {
+                let SendCommandTarget::Sessions(selection) = app.send_command.target() else {
+                    panic!("picker action must keep an explicit selection");
+                };
+                assert_eq!(selection.ids(), expected, "{selector} at width {width}");
+                assert!(app.send_command.target_picker_open());
+            });
         }
-        let all = cx.debug_bounds("send-command.target-all-action").unwrap();
-        cx.simulate_click(all.center(), Modifiers::default());
-        cx.run_until_parked();
-        app.read_with(cx, |app, _| {
-            assert_eq!(app.send_command_target_session_ids().len(), 2);
-            assert!(app.send_command.target_picker_open());
-        });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -604,7 +607,7 @@ fn command_send_tabs_keep_actions_visible_and_active_tab_reachable() {
         app.set_bottom_panel_mode(BottomPanelMode::CommandSend);
     });
     let fixture_app = app.clone();
-    let (fixture, cx) = cx.add_window_view(move |_, cx| {
+    let (fixture, ref mut cx) = cx.add_window_view(move |_, cx| {
         cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
         CommandPanelFixture {
             app: fixture_app,
@@ -730,7 +733,7 @@ fn command_send_tab_text_editors_retain_independent_undo_history() {
         app.set_bottom_panel_mode(BottomPanelMode::CommandSend);
     });
     let fixture_app = app.clone();
-    let (_, cx) = cx.add_window_view(move |_, cx| {
+    let (_, ref mut cx) = cx.add_window_view(move |_, cx| {
         cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
         CommandPanelFixture {
             app: fixture_app,
@@ -792,7 +795,7 @@ fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
         (first, app.send_command.add_tab(cx))
     });
     let fixture_app = app.clone();
-    let (_, cx) = cx.add_window_view(move |window, cx| {
+    let (_, ref mut cx) = cx.add_window_view(move |window, cx| {
         let fixture = cx.new(|cx| {
             cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
             CommandPanelFixture {
@@ -807,6 +810,7 @@ fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
             app.request_close_send_tabs(vec![first], window, cx)
         })
     });
+    cx.run_until_parked_with_frame();
     cx.update(|window, cx| assert!(window.has_active_nya_dialog(cx)));
     cx.simulate_keystrokes("escape");
     app.read_with(cx, |app, _| {
@@ -818,10 +822,8 @@ fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
         })
     });
     // Enter on the initially focused Cancel must not discard the draft.
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("enter");
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("enter").unwrap(),
-    });
     app.read_with(cx, |app, _| {
         assert_eq!(app.send_command.tab_labels().len(), 2)
     });
@@ -831,15 +833,14 @@ fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
             app.request_close_send_tabs(vec![first], window, cx)
         })
     });
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes("tab enter");
-    cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse("enter").unwrap(),
-    });
     app.read_with(cx, |app, _| {
         assert_eq!(app.send_command.tab_labels().len(), 1);
         assert_eq!(app.send_command.active_id(), second);
     });
     cx.update(|window, cx| app.update(cx, |app, cx| app.rename_send_tab(second, window, cx)));
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a n a m e enter"
     } else {
@@ -851,6 +852,7 @@ fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
     });
     cx.update(|window, cx| assert!(!window.has_active_nya_dialog(cx)));
     cx.update(|window, cx| app.update(cx, |app, cx| app.rename_send_tab(second, window, cx)));
+    cx.run_until_parked_with_frame();
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a x escape"
     } else {
@@ -894,13 +896,14 @@ fn command_send_controls_and_stop_button_follow_active_tab_with_multiple_runs() 
         (first, second, idle, first_run, second_run)
     });
     let fixture_app = app.clone();
-    let (fixture, cx) = cx.add_window_view(move |_, cx| {
+    let (fixture, ref mut cx) = cx.add_window_view(move |_, cx| {
         cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
         CommandPanelFixture {
             app: fixture_app,
             width: 1200.,
         }
     });
+    cx.simulate_resize(gpui::size(px(300.), px(760.)));
     for (id, completed, run) in [(first, 2, &first_run), (second, 4, &second_run)] {
         app.update(cx, |app, cx| {
             app.send_command.switch_tab(id);
@@ -918,9 +921,11 @@ fn command_send_controls_and_stop_button_follow_active_tab_with_multiple_runs() 
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
+        cx.run_until_parked_with_frame();
         let action = cx.debug_bounds("bottom-command-send").unwrap();
+        cx.simulate_mouse_move(action.center(), None, gpui::Modifiers::default());
         cx.simulate_click(action.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(run.cancel.load(std::sync::atomic::Ordering::Acquire));
         if id == first {
             assert!(!second_run.cancel.load(std::sync::atomic::Ordering::Acquire));
@@ -999,7 +1004,7 @@ fn command_send_payload_menu_toggles_escapes_only_for_idle_text_tabs() {
         let state = app.send_command_bar_view_state(cx);
         app.send_command_payload_menu(&state, cx)
             .into_iter()
-            .find(|item| item.test_label() == rust_i18n::t!("dialog.interpretEscapes").as_ref())
+            .find(|item| item.test_label() == nyaterm_i18n::t!("dialog.interpretEscapes").as_ref())
     };
     let handler = app.update(&mut cx, |app, cx| {
         app.sync_component_theme(cx);
@@ -1007,7 +1012,7 @@ fn command_send_payload_menu_toggles_escapes_only_for_idle_text_tabs() {
         assert!(!item.test_checked());
         item.test_on_click().cloned().unwrap()
     });
-    let window = session_focus_test_window(&mut cx, &app);
+    let window = &mut session_focus_test_window(&mut cx, &app);
     window.update(|window, cx| handler(&gpui::ClickEvent::default(), window, cx));
     app.update(&mut cx, |app, cx| {
         assert!(escape_item(app, cx).unwrap().test_checked());

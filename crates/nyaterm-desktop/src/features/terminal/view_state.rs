@@ -293,6 +293,13 @@ impl TerminalFeatureState {
         }
     }
 
+    pub(in crate::features) fn session_grid_size(&self, session_id: &str) -> Option<(u16, u16)> {
+        self.view
+            .views
+            .get(session_id)
+            .map(|view| (view.screen.cols() as u16, view.screen.rows() as u16))
+    }
+
     pub(in crate::features) fn ensure_frame_session(
         &mut self,
         session_id: String,
@@ -325,6 +332,21 @@ impl TerminalFeatureState {
         self.view
             .frame_pipeline
             .remove_session(session_id.to_string());
+    }
+
+    pub(in crate::features) fn set_session_triggers(
+        &self,
+        session_id: String,
+        generation: u64,
+        rules: Vec<nyaterm_core::automation::trigger_matcher::TriggerMatcherSpec>,
+    ) {
+        self.view
+            .frame_pipeline
+            .set_session_triggers(session_id, generation, rules);
+    }
+
+    pub(in crate::features) fn clear_session_triggers(&self, session_id: String) {
+        self.view.frame_pipeline.clear_session_triggers(session_id);
     }
 
     pub(in crate::features) fn request_session_rekey(

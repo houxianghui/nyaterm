@@ -15,6 +15,8 @@ actions!(
         TerminalCommandPrevious,
         TerminalCommandNext,
         TerminalCommandSelect,
+        FocusTerminalCommandNotes,
+        ToggleTerminalCommandNotesPanel,
         TerminalSelectAll,
         TerminalLocalMode,
         ManageSyncGroups,
@@ -46,6 +48,8 @@ actions!(
         ZoomIn,
         ZoomOut,
         ResetZoom,
+        OpenAssets,
+        OpenMonitoring,
         OpenSettings,
         OpenChat,
         ShowAllCommands,
@@ -53,6 +57,7 @@ actions!(
         UploadFile,
         DownloadFiles,
         CopySelectedConnections,
+        BrowserFillCredentials,
         LockScreen
     ]
 );

@@ -4,7 +4,8 @@ use super::persistence::SettingsPersistenceDomain;
 use super::{SettingsFeatureState, UiLayoutSettingsUpdate};
 use nyaterm_core::models::settings::normalize_terminal_scrollback_lines;
 use nyaterm_core::{
-    ExistingFileBehavior, RecordingMode, RecordingRotationPolicy, TransferBrowserViewMode,
+    ExistingFileBehavior, FileExplorerTypingMode, RecordingMode, RecordingRotationPolicy,
+    TransferBrowserViewMode,
 };
 
 impl SettingsFeatureState {
@@ -212,6 +213,10 @@ impl SettingsFeatureState {
     pub(in crate::features) fn set_duplicate_session_command_delay(&mut self, value_ms: u32) {
         self.summary.interaction_duplicate_session_command_delay_ms = value_ms.clamp(0, 60_000);
     }
+    pub(in crate::features) fn set_page_scroll_overlap_lines(&mut self, value: u32) {
+        self.summary.interaction_page_scroll_overlap_lines =
+            nyaterm_core::models::settings::normalize_page_scroll_overlap_lines(value);
+    }
     pub(in crate::features) fn toggle_alt_as_meta(&mut self) {
         self.summary.interaction_alt_as_meta = !self.summary.interaction_alt_as_meta;
     }
@@ -337,6 +342,12 @@ impl SettingsFeatureState {
     }
     pub(in crate::features) fn set_remote_stats_interval(&mut self, value: u32) {
         self.summary.ui_remote_stats_interval = value.clamp(1, 60);
+    }
+    pub(in crate::features) fn set_browser_max_live_tabs(&mut self, value: u32) {
+        self.summary.browser_max_live_tabs =
+            nyaterm_core::models::settings::normalize_browser_max_live_tabs(
+                value.min(u32::from(u8::MAX)) as u8,
+            );
     }
     pub(in crate::features) fn set_gpu_monitor_interval(&mut self, value: u32) {
         self.summary.ui_gpu_monitor_interval = value.clamp(3, 120);
@@ -589,6 +600,17 @@ impl SettingsFeatureState {
             TransferBrowserViewMode::Tree => TransferBrowserViewMode::List,
         };
         self.summary.ui_file_explorer_view_mode
+    }
+
+    pub(in crate::features) fn toggle_file_explorer_typing_mode(
+        &mut self,
+    ) -> FileExplorerTypingMode {
+        self.summary.ui_file_explorer_typing_mode = match self.summary.ui_file_explorer_typing_mode
+        {
+            FileExplorerTypingMode::Search => FileExplorerTypingMode::Select,
+            FileExplorerTypingMode::Select => FileExplorerTypingMode::Search,
+        };
+        self.summary.ui_file_explorer_typing_mode
     }
     pub(in crate::features) fn set_file_explorer_favorites(
         &mut self,

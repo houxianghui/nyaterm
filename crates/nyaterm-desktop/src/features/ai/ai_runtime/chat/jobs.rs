@@ -4,8 +4,9 @@ use nyaterm_core::{
     AiAction, AiAgentKind, AiBackendKind, AiChatRequest, AiContext, AiMode, AiSessionScope,
     AiSessionScopeType, AiTargetContext, AiTerminalTarget,
 };
+use nyaterm_i18n::t;
 use nyaterm_transport::SessionInfo;
-use rust_i18n::t;
+use std::collections::HashMap;
 
 use crate::features::{
     NyaTermApp, formatting::compact_id, formatting::recent_terminal_output,
@@ -98,6 +99,17 @@ impl NyaTermApp {
             None
         };
         let target_session_ids = self.ai_effective_target_session_ids();
+        if let Some((target, instance)) = self.ai.handoff_target()
+            && (mode != AiMode::Agent
+                || agent_kind != AiAgentKind::Nyaterm
+                || target_session_ids.as_slice() != std::slice::from_ref(target)
+                || self.session.input_instance(target) != Some(*instance))
+        {
+            self.ai
+                .reject_chat_start(t!("ai.notSent").to_string(), true);
+            self.defer_ai_panel_snapshot_flush(cx);
+            return;
+        }
         let target_session_id = target_session_ids.first().cloned();
         if mode == AiMode::Agent && target_session_id.is_none() {
             self.ai
@@ -187,6 +199,7 @@ impl NyaTermApp {
             user_input: request_prompt.clone(),
             context,
             options: nyaterm_core::AiRequestOptions {
+                codex_selection: self.ai.codex_selection(),
                 skill,
                 note_references,
                 user_message_id,
@@ -211,10 +224,7 @@ impl NyaTermApp {
                 target_session_ids.clone(),
                 target_session_id.clone(),
                 request.permission_mode.clone(),
-                crate::features::capability_runtime::terminal_execution::TerminalExecutionPolicy {
-                    background: settings.agent_background_execution_enabled,
-                    max_lines: settings.terminal_output_lines,
-                },
+                crate::features::mcp::AgentToolPolicy::for_agent(&settings, &request.agent_kind),
             ) {
                 Ok(credential) => Some(credential),
                 Err(error) => {
@@ -580,6 +590,7 @@ impl NyaTermApp {
         &self,
         session_ids: &[String],
     ) -> Vec<AiTerminalTarget> {
+        let labels = self.ai_session_display_labels();
         session_ids
             .iter()
             .filter_map(|session_id| {
@@ -591,9 +602,10 @@ impl NyaTermApp {
                         .session
                         .metadata(session_id)
                         .and_then(|metadata| metadata.source_connection_id.clone()),
-                    label: self
-                        .session
-                        .display_name(session_id)
+                    label: labels
+                        .get(session_id)
+                        .cloned()
+                        .or_else(|| self.session.display_name(session_id))
                         .unwrap_or_else(|| compact_id(session_id)),
                     host: context.host,
                     username: context.username,
@@ -601,6 +613,51 @@ impl NyaTermApp {
                 })
             })
             .collect()
+    }
+
+    pub(in crate::features) fn ai_session_display_labels(&self) -> HashMap<String, String> {
+        let mut labels = HashMap::new();
+        let mut counts = HashMap::<String, usize>::new();
+        for session in self.session.ordered_sessions() {
+            if self.session.is_disconnected(&session.id) {
+                continue;
+            }
+            let label = self.session.display_name_by_info(&session);
+            *counts.entry(label.clone()).or_default() += 1;
+            labels.insert(session.id, label);
+        }
+        if counts.values().all(|&count| count == 1) {
+            return labels;
+        }
+
+        let groups = self
+            .shell
+            .terminal_window_tree_ref()
+            .map(|tree| tree.leaf_ids().into_iter().map(Some).collect::<Vec<_>>())
+            .unwrap_or_else(|| vec![None]);
+        let mut tab_numbers = HashMap::new();
+        for group in groups {
+            for (index, tab) in self.session_strip_tabs(&group).into_iter().enumerate() {
+                tab_numbers.insert(tab.id.layout_key(), index + 1);
+            }
+        }
+
+        let mut display_counts = HashMap::<String, usize>::new();
+        for (id, label) in &mut labels {
+            if counts[label.as_str()] > 1
+                && let Some(number) = tab_numbers.get(&self.tab_root_for_session(id))
+            {
+                *label = format!("{number}. {label}");
+            }
+            *display_counts.entry(label.clone()).or_default() += 1;
+        }
+        // Split groups number their tabs independently, and panes can share a tab.
+        for (id, label) in &mut labels {
+            if display_counts[label.as_str()] > 1 {
+                *label = format!("{label} ({})", compact_id(id));
+            }
+        }
+        labels
     }
 
     pub(in crate::features) fn ai_mention_candidates(&self) -> Vec<SessionInfo> {
@@ -639,7 +696,11 @@ impl NyaTermApp {
             self.defer_ai_panel_snapshot_flush(cx);
             return;
         };
-        let display_name = self.session.display_name_by_info(&session);
+        let display_name = self
+            .ai_session_display_labels()
+            .get(&session.id)
+            .cloned()
+            .unwrap_or_else(|| self.session.display_name_by_info(&session));
         self.ai.select_chat_mention(session.id, display_name);
         let draft = self.ai.chat_prompt_draft().to_string();
         self.reset_text_input("ai.chat.prompt", &draft, cx);
@@ -874,6 +935,14 @@ impl NyaTermApp {
     fn apply_ai_chat_event(&mut self, event: AiChatWorkerEvent, cx: &mut Context<Self>) -> bool {
         let mut dirty = false;
         match event {
+            AiChatWorkerEvent::AcpQuestions {
+                job_id, questions, ..
+            } => {
+                dirty = self.receive_acp_questions(job_id, questions, cx);
+            }
+            AiChatWorkerEvent::AcpQuestionsClosed { job_id, id, .. } => {
+                dirty = self.ai.close_acp_questions(job_id, &id);
+            }
             AiChatWorkerEvent::AcpPermission {
                 job_id, approval, ..
             } => {

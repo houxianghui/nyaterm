@@ -1,5 +1,5 @@
 use nyaterm_core::command_suggestion_suppression::CommandSuggestionSuppression;
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -967,7 +967,7 @@ impl NyaTermApp {
         match kind {
             Some(SessionKind::AdbShell | SessionKind::AdbFiles | SessionKind::AdbScreen) => {
                 self.shell
-                    .set_status(rust_i18n::t!("android.uploadUsingBrowser").into_owned());
+                    .set_status(nyaterm_i18n::t!("android.uploadUsingBrowser").into_owned());
                 cx.notify();
             }
             None => {}
@@ -1396,6 +1396,9 @@ impl NyaTermApp {
         if self.recorded_terminal_surface_bounds_for_session(session_id) != Some(bounds) {
             return false;
         }
+        if session_id.is_some_and(crate::models::is_playback_session_id) {
+            return true;
+        }
         let TerminalResizeGeometry {
             cols,
             rows,
@@ -1643,6 +1646,12 @@ impl NyaTermApp {
         session_id: Option<&str>,
         bounds: gpui::Bounds<gpui::Pixels>,
     ) -> bool {
+        // Cast playback owns its recorded geometry. Resizing it to the live
+        // pane would alter wrapping and make the replay diverge from the
+        // captured screen. The initial header/resize events set its grid.
+        if session_id.is_some_and(crate::models::is_playback_session_id) {
+            return false;
+        }
         let (cell_width, cell_height) = self.terminal_cell_size();
         let snapped_cell_height =
             terminal_snapped_cell_height(cell_height, self.terminal.layout.scale_factor);

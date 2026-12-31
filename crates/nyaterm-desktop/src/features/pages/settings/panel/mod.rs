@@ -13,6 +13,7 @@ use crate::features::selects::SelectRegistry;
 use crate::features::settings::spacing::TerminalSpacing;
 use crate::features::translation::state::settings::TranslationSettingsView;
 use crate::theme::ThemePalette;
+pub(in crate::features::pages::settings) use controls::DesktopSettingsHost;
 use controls::FontSelectOptionCache;
 use gpui::AppContext as _;
 use gpui::Context;
@@ -36,6 +37,7 @@ use std::collections::HashMap;
 
 pub(in crate::features) struct SettingsPanel {
     focus: FocusHandle,
+    pub(in crate::features) quake_focus: FocusHandle,
     pub(in crate::features::pages::settings) search: super::global_search::SettingsSearchState,
     content_scroll_handles: HashMap<String, gpui::ScrollHandle>,
     pub(in crate::features::pages::settings) agent_disclosure_focus:
@@ -166,6 +168,7 @@ impl SettingsPanel {
             cloud_sync_conflict_rows_visible: false,
             app,
             focus: cx.focus_handle(),
+            quake_focus: cx.focus_handle(),
             agent_disclosure_focus: HashMap::new(),
             snapshot: None,
             settings: SettingsPresentation::empty(cx),
@@ -322,7 +325,21 @@ impl SettingsPanel {
                 }
                 panel.sync_theme_picker_controls(window, cx);
                 let rules = panel.settings.keyword_config().rules.clone();
-                panel.keyword_color_pickers.sync(&rules, window, cx);
+                panel.keyword_color_pickers.sync(
+                    &rules,
+                    |panel, rule_id, field, value, cx| {
+                        panel.with_app(cx, |app, cx| {
+                            app.set_keyword_highlight_rule_color_field(
+                                rule_id.to_owned(),
+                                field,
+                                &value,
+                                cx,
+                            )
+                        });
+                    },
+                    window,
+                    cx,
+                );
             });
         })
         .detach();

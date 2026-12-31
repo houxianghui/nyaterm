@@ -1,5 +1,5 @@
 use gpui::{Context, Window};
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use crate::features::{AppLifecycleEvent, NyaTermApp};
 
@@ -104,7 +104,7 @@ mod tests {
                 assert!(app.settings_draft_dirty());
                 original
             });
-            let (_, cx) = cx.add_window_view(|window, cx| {
+            let (_, ref mut cx) = cx.add_window_view(|window, cx| {
                 let view = cx.new(|_| EmptyView);
                 nyaterm_ui::nya_root(view, window, cx)
             });
@@ -232,7 +232,7 @@ mod tests {
         let root = TestTempDir::new("nyaterm-settings-quit-order");
         let app = app_with_visible_local_session(&mut cx, root.path(), "local");
         app.update(&mut cx, |app, cx| app.sync_component_theme(cx));
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|_| EmptyView);
             nyaterm_ui::nya_root(view, window, cx)
         });
@@ -309,7 +309,7 @@ mod tests {
                 cx,
             )
         });
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|_| EmptyView);
             nyaterm_ui::nya_root(view, window, cx)
         });

@@ -24,10 +24,12 @@ impl NyaTermApp {
                 let task = runtime.spawn(tokio_util::sync::CancellationToken::new(), async move {
                     let _ = tx.send(future.await);
                 });
-                self.ai
-                    .provider_view_mut()
-                    .tasks
-                    .push(std::sync::Arc::new(task));
+                let tasks = &mut self.ai.provider_view_mut().tasks;
+                // Finished discovery attempts no longer need a cancellation
+                // guard. Prune them before retaining the new task so repeated
+                // "test provider" clicks do not grow this list forever.
+                tasks.retain(|task| !task.is_finished());
+                tasks.push(std::sync::Arc::new(task));
             }
             Err(error) => {
                 let _ = tx.send(Err(error));
@@ -124,9 +126,9 @@ impl NyaTermApp {
             .unwrap_or_default();
         self.open_confirm_dialog(
             (
-                rust_i18n::t!("ai.deleteProvider").to_string(),
-                rust_i18n::t!("ai.deleteProviderConfirm", name = name).to_string(),
-                rust_i18n::t!("common.delete").to_string(),
+                nyaterm_i18n::t!("ai.deleteProvider").to_string(),
+                nyaterm_i18n::t!("ai.deleteProviderConfirm", name = name).to_string(),
+                nyaterm_i18n::t!("common.delete").to_string(),
                 true,
                 move |app, _, cx| {
                     app.hide_ai_provider_secret(cx);
@@ -661,28 +663,28 @@ impl NyaTermApp {
                 continue;
             }
             if credential.name.trim().is_empty() {
-                return Some(rust_i18n::t!("ai.providerNameRequired").to_string());
+                return Some(nyaterm_i18n::t!("ai.providerNameRequired").to_string());
             }
             if provider_name_taken(
                 &credential.name,
                 &settings.provider_credentials,
                 &credential.id,
             ) {
-                return Some(rust_i18n::t!("ai.providerNameDuplicate").to_string());
+                return Some(nyaterm_i18n::t!("ai.providerNameDuplicate").to_string());
             }
             if credential
                 .base_url
                 .as_deref()
                 .is_none_or(|url| url.trim().is_empty())
             {
-                return Some(rust_i18n::t!("ai.providerEndpointRequired").to_string());
+                return Some(nyaterm_i18n::t!("ai.providerEndpointRequired").to_string());
             }
             if credential.base_url.as_deref().is_some_and(|base| {
                 url::Url::parse(base.trim()).map_or(true, |url| {
                     !matches!(url.scheme(), "http" | "https") || url.host_str().is_none()
                 })
             }) {
-                return Some(rust_i18n::t!("ai.providerEndpointInvalid").to_string());
+                return Some(nyaterm_i18n::t!("ai.providerEndpointInvalid").to_string());
             }
             if provider_requires_api_key(credential)
                 && credential
@@ -690,7 +692,7 @@ impl NyaTermApp {
                     .as_deref()
                     .is_none_or(|key| key.is_empty())
             {
-                return Some(rust_i18n::t!("ai.providerApiKeyRequired").to_string());
+                return Some(nyaterm_i18n::t!("ai.providerApiKeyRequired").to_string());
             }
         }
         None

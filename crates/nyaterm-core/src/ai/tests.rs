@@ -74,6 +74,7 @@ fn trims_ai_history_to_session_and_message_limits() {
             scope: Default::default(),
             external_session_id: None,
             backend_metadata: None,
+            codex_selection: None,
             id: session_id.clone(),
             connection_id: None,
             title: session_id.clone(),
@@ -185,7 +186,12 @@ fn parser_extracts_think_block_and_keeps_markdown_on_json_failure() {
     assert_eq!(reasoning.as_deref(), Some("step 1\nstep 2"));
     assert!(cards.is_empty());
 
-    let markdown = "## Summary\n\n- item 1\n- item 2";
+    let markdown = r#"## Summary
+```json
+{"text":"example","commandCards":[]}
+```
+Keep this paragraph."#;
+    assert_eq!(extract_text_from_assistant(markdown), markdown);
     let (text, reasoning, cards) = parse_model_output(markdown, None);
     assert_eq!(text, markdown);
     assert_eq!(reasoning, None);

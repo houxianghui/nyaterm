@@ -65,6 +65,19 @@ impl NyaTermApp {
                         .set_status(format!("external edit changed: {}", local_path.display()));
                 }
             }
+            TransferJobEvent::Finished(Ok(TransferJobOutput::SystemOpened { local_path })) => {
+                job.status = TransferJobStatus::Completed;
+                job.detail = format!("Opened {}", local_path.display());
+                job.progress = None;
+                job.control = None;
+                self.shell.set_status(job.detail.clone());
+                if let TransferJobKind::OpenExternal {
+                    local_path: target, ..
+                } = &mut job.kind
+                {
+                    *target = Some(local_path);
+                }
+            }
             TransferJobEvent::Finished(Ok(TransferJobOutput::ExternalOpened {
                 target,
                 remote_path,
@@ -106,7 +119,7 @@ impl NyaTermApp {
                 local_path,
             })) => {
                 job.status = TransferJobStatus::Failed;
-                job.detail = rust_i18n::t!("fileTransfer.externalConflict").into_owned();
+                job.detail = nyaterm_i18n::t!("fileTransfer.externalConflict").into_owned();
                 job.control = None;
                 let prompt_id = job.id.clone();
                 self.transfer.insert_external_sync_prompt(

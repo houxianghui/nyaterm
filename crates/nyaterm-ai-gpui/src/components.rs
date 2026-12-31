@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use gpui::{App, ClickEvent, IntoElement, SharedString, Window, div, prelude::*, px, rgb};
 use nyaterm_core::ai::AiCommandCard;
@@ -38,7 +38,18 @@ pub fn ai_command_target_label(card: &AiCommandCard) -> String {
         .unwrap_or_default()
 }
 
+pub fn send_shortcut(modifier: bool) -> &'static str {
+    if !modifier {
+        "Enter"
+    } else if cfg!(target_os = "macos") {
+        "Cmd+Enter"
+    } else {
+        "Ctrl+Enter"
+    }
+}
+
 pub fn ai_send_button(
+    modifier: bool,
     _palette: ThemePalette,
     running: bool,
     disabled: bool,
@@ -65,9 +76,9 @@ pub fn ai_send_button(
                     NyaButtonVariant::Primary
                 })
                 .tooltip(if running {
-                    t!("ai.cancelTask")
+                    t!("ai.cancelTask").to_string()
                 } else {
-                    t!("ai.sendMessage")
+                    format!("{} ({})", t!("ai.sendMessage"), send_shortcut(modifier))
                 })
                 .disabled(disabled)
                 .on_click(on_click),

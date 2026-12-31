@@ -3,9 +3,10 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use crate::models::{
-    EffectiveTerminalPaintPolicy, TerminalFrameActionLinks, TerminalPerformanceMode,
-    TerminalPresentation, TerminalProtocolState, TerminalSelection, TerminalViewState,
-    TerminalWorkPolicy, terminal_action_link_matcher_key, terminal_snapshot_matches_grid_geometry,
+    EffectiveTerminalPaintPolicy, SessionLaunchConfig, TerminalFrameActionLinks,
+    TerminalPerformanceMode, TerminalPresentation, TerminalProtocolState, TerminalSelection,
+    TerminalViewState, TerminalWorkPolicy, terminal_action_link_matcher_key,
+    terminal_snapshot_matches_grid_geometry,
 };
 use gpui::{AppContext, Context, Entity, Window};
 #[cfg(test)]
@@ -887,6 +888,12 @@ impl NyaTermApp {
         }
     }
 
+    fn serial_colors_disabled(&self, session_id: &str) -> bool {
+        self.session.metadata(session_id).is_some_and(|metadata| {
+            matches!(&metadata.launch_config, SessionLaunchConfig::Serial(config) if config.disable_raw_colors)
+        })
+    }
+
     fn sync_terminal_scroll_text_first_surface_paint(
         &mut self,
         session_id: &str,
@@ -932,6 +939,7 @@ impl NyaTermApp {
             return false;
         };
         let palette = self.terminal_theme_palette();
+        let disable_remote_colors = self.serial_colors_disabled(session_id);
         let transparent_background = self.shell_background().transparent_surfaces();
         let font = self.gpui_terminal_font();
         let font_family = font.family;
@@ -1037,6 +1045,7 @@ impl NyaTermApp {
                 normal_weight,
                 bold_weight,
                 bold_default_foreground,
+                disable_remote_colors,
                 minimum_contrast_ratio,
                 cell_width: cell_w,
                 cell_height: cell_h,
@@ -1344,6 +1353,7 @@ impl NyaTermApp {
         }
         let view = self.terminal.view.views.get(session_id);
         let palette = self.terminal_theme_palette();
+        let disable_remote_colors = self.serial_colors_disabled(session_id);
         let transparent_background = self.shell_background().transparent_surfaces();
         let font = self.gpui_terminal_font();
         let font_family = font.family;
@@ -1425,6 +1435,7 @@ impl NyaTermApp {
                     normal_weight,
                     bold_weight,
                     bold_default_foreground,
+                    disable_remote_colors,
                     minimum_contrast_ratio,
                     cell_width: cell_w,
                     cell_height: cell_h,
@@ -1701,6 +1712,7 @@ impl NyaTermApp {
                 normal_weight,
                 bold_weight,
                 bold_default_foreground,
+                disable_remote_colors,
                 minimum_contrast_ratio,
                 cell_width: cell_w,
                 cell_height: cell_h,

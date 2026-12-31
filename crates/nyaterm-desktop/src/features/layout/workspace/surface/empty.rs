@@ -1,4 +1,4 @@
-use rust_i18n::t;
+use nyaterm_i18n::t;
 
 use crate::features::view_widgets::connection_failure::FailedConnectionTarget;
 use gpui::{Context, IntoElement, SharedString, div, prelude::*, px, rgb};
@@ -84,10 +84,8 @@ impl NyaTermApp {
                                 open_chat_label,
                                 open_chat,
                                 cx.listener(|this, _, window, cx| {
-                                    this.ensure_panel_open(NavItem::AiAssistant, cx);
-                                    window.focus(this.ai.chat_focus(), cx);
+                                    this.open_ai_panel(window, cx);
                                     this.ai.set_panel_status("AI assistant focused");
-                                    cx.notify();
                                 }),
                             ))
                             .child(
@@ -239,7 +237,7 @@ mod tests {
         });
 
         let fixture = cx.new(|_| WorkbenchEmptyFixture { app: app.clone() });
-        let (_, cx) = cx.add_window_view(move |window, cx| nya_root(fixture, window, cx));
+        let (_, ref mut cx) = cx.add_window_view(move |window, cx| nya_root(fixture, window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -275,7 +273,7 @@ mod tests {
         });
 
         // Mid-animation click is ignored while drawing frames smoothly.
-        cx.executor().advance_clock(Duration::from_millis(120));
+        cx.advance_clock(Duration::from_millis(120));
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.simulate_click(logo_bounds.center(), Modifiers::default());
         cx.run_until_parked();
@@ -284,7 +282,7 @@ mod tests {
         });
 
         // After completion, playback settles back to Static and the next click picks a distinct kind.
-        cx.executor().advance_clock(first_anim.duration());
+        cx.advance_clock(first_anim.duration());
         cx.update(|window, cx| window.draw(cx).clear(cx));
         app.read_with(cx, |app, cx| {
             assert_eq!(
@@ -312,7 +310,7 @@ mod tests {
         assert_ne!(second_anim.kind, first_anim.kind);
 
         // Advance past second animation and verify reduced-motion mode ignores clicks.
-        cx.executor().advance_clock(second_anim.duration());
+        cx.advance_clock(second_anim.duration());
         cx.update(|window, cx| {
             cx.set_reduce_motion(true);
             window.draw(cx).clear(cx);

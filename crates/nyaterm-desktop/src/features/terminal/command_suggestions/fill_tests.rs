@@ -47,7 +47,7 @@ fn typing_keeps_popup_painted_while_each_result_moves_it_with_the_cursor() {
     });
     let app = f.app.clone();
     let id = f.id.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
     draw_popup(&app, cx);
     let mut previous = cx.debug_bounds("command-suggestions-overlay").unwrap();
     for (input, line) in [(" ", "git "), ("l", "git l"), ("o", "git lo")] {
@@ -369,6 +369,174 @@ fn modified_enter_and_tab_do_not_change_suggestion_selection() {
 }
 
 #[test]
+fn ctrl_n_and_ctrl_p_navigate_suggestions_with_or_without_selection() {
+    for (name, direction) in [("n", 1i32), ("p", -1i32)] {
+        for mode in [CompletionMode::Token, CompletionMode::History] {
+            let mut f = Fixture::new();
+            f.suggest("dock", "docker");
+            f.update(|app, cx, id| {
+                let popup = app.terminal.assist.commands.popup.as_mut().unwrap();
+                popup.mode = mode;
+                popup.items = vec![popup.items[0].clone(); 3];
+                popup.selected_index = None;
+                let version = app.terminal.editing.state().unwrap().model.version;
+                let mut press = key(name);
+                press.keystroke.modifiers.control = true;
+                // A previous remote press must not own this popup's keys.
+                app.terminal
+                    .view
+                    .views
+                    .get_mut(id)
+                    .unwrap()
+                    .pressed_keys
+                    .insert(name.into());
+
+                let expected_steps = if direction > 0 {
+                    [Some(0), Some(1), Some(2), None]
+                } else {
+                    [Some(2), Some(1), Some(0), None]
+                };
+                for expected in expected_steps {
+                    assert!(app.handle_command_suggestion_key(&press, cx));
+                    assert_eq!(
+                        app.terminal
+                            .assist
+                            .commands
+                            .popup
+                            .as_ref()
+                            .unwrap()
+                            .selected_index,
+                        expected
+                    );
+                }
+                assert_eq!(app.terminal.editing.state().unwrap().model.version, version);
+                assert_eq!(app.terminal.editing.predicted_input().value, "dock");
+                assert!(!app.terminal.view.views[id].pressed_keys.contains(name));
+            });
+            f.assert_quiet();
+        }
+    }
+}
+
+#[test]
+fn hidden_suggestions_pass_ctrl_history_keys_to_the_shell() {
+    for (name, byte) in [("n", 0x0e), ("p", 0x10)] {
+        let mut f = Fixture::new();
+        f.suggest_in_shell("git", "git status");
+        f.update(|app, cx, id| {
+            set_popup_space(app, id, 380., 20.);
+            let mut press = key(name);
+            press.keystroke.modifiers.control = true;
+            assert!(!app.handle_command_suggestion_key(&press, cx));
+            assert!(app.terminal.assist.commands.popup.is_none());
+            assert!(app.send_terminal_key_event(&press, gpui::Capslock::default(), true, cx));
+        });
+        f.receive(&[byte]);
+        f.assert_quiet();
+    }
+}
+
+#[test]
+fn ctrl_navigation_consumes_repeats_and_kitty_releases() {
+    for name in ["n", "p"] {
+        let mut f = Fixture::new();
+        f.suggest_in_shell("git", "git status");
+        f.with_window(|app, window, cx, id| {
+            window.focus(&app.terminal.input.focus, cx);
+            let protocol = &mut app.terminal.view.views.get_mut(id).unwrap().protocol_state;
+            protocol.kitty_keyboard_disambiguate = true;
+            protocol.kitty_keyboard_report_event_types = true;
+            protocol.kitty_keyboard_report_all_keys_as_esc = true;
+            let mut press = key(name);
+            press.keystroke.modifiers.control = true;
+            for expected in [None, Some(0)] {
+                app.handle_terminal_surface_key_down(&press, window, cx);
+                assert_eq!(
+                    app.terminal
+                        .assist
+                        .commands
+                        .popup
+                        .as_ref()
+                        .unwrap()
+                        .selected_index,
+                    expected
+                );
+                press.is_held = true;
+            }
+            app.dismiss_command_suggestions(cx);
+            app.handle_terminal_surface_key_down(&press, window, cx);
+            let release = KeyUpEvent {
+                keystroke: press.keystroke,
+            };
+            assert!(!app.send_terminal_key_release_event(&release, gpui::Capslock::default(), cx));
+        });
+        f.assert_quiet();
+    }
+}
+
+#[test]
+fn extra_modifiers_with_n_or_p_do_not_change_suggestion_selection() {
+    let mut f = Fixture::new();
+    f.suggest("dock", "docker");
+    f.update(|app, cx, _| {
+        for name in ["n", "p"] {
+            for (control, alt, platform, shift) in [
+                (false, false, false, false),
+                (false, true, false, false),
+                (false, false, true, false),
+                (true, true, false, false),
+                (true, false, true, false),
+                (true, false, false, true),
+            ] {
+                let mut press = key(name);
+                press.keystroke.modifiers.control = control;
+                press.keystroke.modifiers.alt = alt;
+                press.keystroke.modifiers.platform = platform;
+                press.keystroke.modifiers.shift = shift;
+                assert!(!app.handle_command_suggestion_key(&press, cx));
+                assert_eq!(
+                    app.terminal
+                        .assist
+                        .commands
+                        .popup
+                        .as_ref()
+                        .unwrap()
+                        .selected_index,
+                    Some(0)
+                );
+                assert_eq!(app.terminal.editing.predicted_input().value, "dock");
+            }
+        }
+    });
+    f.assert_quiet();
+}
+
+#[test]
+fn refreshing_candidates_dismiss_without_capturing_ctrl_n_or_ctrl_p() {
+    for name in ["n", "p"] {
+        let mut f = Fixture::new();
+        f.suggest_in_shell("git", "git status");
+        f.update(|app, cx, _| {
+            app.note_shell_editing_input(b"x", cx);
+            assert!(
+                app.terminal
+                    .assist
+                    .commands
+                    .popup
+                    .as_ref()
+                    .unwrap()
+                    .refreshing
+            );
+            let mut press = key(name);
+            press.keystroke.modifiers.control = true;
+            assert!(!app.handle_command_suggestion_key(&press, cx));
+            assert!(app.terminal.assist.commands.popup.is_none());
+        });
+        f.assert_quiet();
+    }
+}
+
+#[test]
 fn history_navigation_echo_does_not_reopen_suggestions() {
     let mut f = Fixture::new();
     f.suggest_in_shell("", "git status");
@@ -466,12 +634,11 @@ fn suggestions_in_decorated_windows_stay_at_cursor_and_inside_visible_frame() {
     f.cx.update(nyaterm_ui::init_components);
     let app = f.app.clone();
     let id = f.id.clone();
-    let (_, cx) = f.cx.add_window_view(|window, cx| {
+    let (_, ref mut cx) = f.cx.add_window_view(|window, cx| {
         let content = cx.new(|_| FramedPopupView(app.clone()));
         nyaterm_ui::nya_root(content, window, cx)
     });
     cx.simulate_resize(size(px(800.), px(600.)));
-    let handle = cx.update(|window, _| window.window_handle());
     for decorations in [
         Decorations::Client {
             tiling: Tiling::default(),
@@ -494,9 +661,10 @@ fn suggestions_in_decorated_windows_stay_at_cursor_and_inside_visible_frame() {
         },
         Decorations::Server,
     ] {
-        cx.simulate_window_decorations_change(handle, decorations);
+        cx.platform_window()
+            .simulate_decorations_change(decorations);
         for scale in [1., 2.2] {
-            cx.simulate_window_scale_factor_change(handle, scale);
+            cx.simulate_scale_factor_change(scale);
             // WindowBorder publishes its client inset while rendering the root.
             draw_popup(&app, cx);
             let visible = cx.update(|window, _| nyaterm_ui::overlay::window_overlay_bounds(window));
@@ -655,7 +823,7 @@ impl Fixture {
         let app = self.app.clone();
         let host = app.clone();
         let id = self.id.clone();
-        let (_, cx) = self.cx.add_window_view(|_, _| PopupView(host));
+        let (_, ref mut cx) = self.cx.add_window_view(|_, _| PopupView(host));
         cx.update(|window, cx| app.update(cx, |app, cx| action(app, window, cx, &id)))
     }
 
@@ -1155,7 +1323,7 @@ fn shortened_popup_keeps_keyboard_selection_visible_after_resize() {
     });
     let app = f.app.clone();
     let id = f.id.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
     draw_popup(&app, cx);
     assert_eq!(
         cx.debug_bounds("command-suggestions-overlay")
@@ -1226,7 +1394,7 @@ fn long_command_preview_stays_beyond_popup_and_inside_narrow_window() {
     });
     let app = f.app.clone();
     let id = f.id.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
     for (space_below, above) in [(300., false), (0., true)] {
         cx.update(|_, cx| app.update(cx, |app, _| set_popup_space(app, &id, 300., space_below)));
         draw_popup(&app, cx);
@@ -1256,7 +1424,7 @@ fn insufficient_space_hides_popup_without_discarding_candidates() {
     f.update(|app, _, id| set_popup_space(app, id, 800., 30.));
     let app = f.app.clone();
     let id = f.id.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
     draw_popup(&app, cx);
     assert!(cx.debug_bounds("command-suggestions-overlay").is_none());
     assert!(app.read_with(cx, |app, _| {
@@ -1971,7 +2139,7 @@ fn confirmation_timeout_task_cancels_a_fill_before_late_echo() {
             Some(Instant::now() - Duration::from_secs(3));
     });
     f.cx.run_until_parked();
-    f.cx.executor().advance_clock(Duration::from_secs(3));
+    f.cx.advance_clock(Duration::from_secs(3));
     f.cx.run_until_parked();
     f.update(|app, cx, id| {
         assert!(
@@ -2085,7 +2253,7 @@ fn clicking_a_token_description_accepts_that_candidate_without_execution() {
         )
     });
     let app = f.app.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app));
     cx.simulate_click(position, gpui::Modifiers::default());
     f.update(|app, _, _| {
         assert!(app.terminal.assist.commands.popup.is_none());
@@ -2411,7 +2579,7 @@ fn clicking_a_multiline_candidate_opens_review_even_without_shell_editing_capabi
         )
     });
     let app = f.app.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app));
     cx.simulate_click(position, gpui::Modifiers::default());
     f.update(|app, cx, _| {
         assert!(app.terminal.assist.commands.popup.is_none());
@@ -2815,7 +2983,7 @@ fn cmd_replacement_confirmation_timeout_cancels_the_fill_before_late_echo() {
     });
     f.receive(b"\x08\x08\x08\x08ping");
     f.cx.run_until_parked();
-    f.cx.executor().advance_clock(Duration::from_secs(3));
+    f.cx.advance_clock(Duration::from_secs(3));
     f.cx.run_until_parked();
     f.update(|app, cx, id| {
         assert!(
@@ -2863,7 +3031,7 @@ fn open_popup_tracks_new_folded_frames_without_replacing_suggestions() {
     });
     let app = f.app.clone();
     let id = f.id.clone();
-    let (_, cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
+    let (_, ref mut cx) = f.cx.add_window_view(|_, _| PopupView(app.clone()));
     draw_popup(&app, cx);
     let before = cx.debug_bounds("command-suggestions-overlay").unwrap();
     let original = app.read_with(cx, |app, _| app.terminal.assist.commands.popup.clone());

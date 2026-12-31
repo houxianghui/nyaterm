@@ -1,5 +1,5 @@
+use nyaterm_i18n::t;
 use nyaterm_ui::radius_md;
-use rust_i18n::t;
 
 use std::borrow::Cow;
 

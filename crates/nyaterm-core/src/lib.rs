@@ -27,10 +27,12 @@ pub mod document_language;
 pub mod et;
 pub mod file_encoding;
 pub mod hex_document;
+pub mod keyword_editor;
 pub mod keyword_highlight_matching;
 pub mod keyword_highlight_presets;
 pub mod mac_address;
 pub mod models;
+pub mod monitoring_dashboard;
 pub mod mosh;
 pub mod natural_order;
 pub mod network_cli_prompt;
@@ -39,7 +41,9 @@ pub mod packaging;
 pub mod plugins;
 pub mod portable_snapshot;
 pub mod quick_command_import;
+pub mod quick_command_list;
 pub mod quick_command_script;
+pub mod quick_switch;
 pub mod raw_cli_capture;
 pub mod regex_engine;
 pub mod remote_preview;
@@ -204,6 +208,13 @@ pub use keyword_highlight_presets::{
     merge_keyword_highlight_rules_for_paint_with_ansi, overlay_resolved_keyword_highlight_rules,
 };
 pub use models::*;
+pub use monitoring_dashboard::{
+    MONITORING_DASHBOARD_DEFAULT_INTERVAL_SECS, MONITORING_DASHBOARD_MAX_INTERVAL_SECS,
+    MONITORING_DASHBOARD_MIN_INTERVAL_SECS, MONITORING_DASHBOARD_NAME_MAX_CHARS,
+    MONITORING_DASHBOARD_SCHEMA_VERSION, MonitoringDashboard, MonitoringDashboardLayout,
+    MonitoringDashboardMetrics, MonitoringDashboardTarget, MonitoringDashboardValidationError,
+    MonitoringDashboardsDocument,
+};
 pub use natural_order::natural_compare;
 pub use portable_snapshot::{
     PortableSnapshotError, PortableSnapshotKind, PortableSnapshotMeta, RawPortableSnapshot,
@@ -215,6 +226,17 @@ pub use remote_preview::{
 };
 pub use runtime::{AppRuntime, RELAUNCH_HANDOFF_ENV, RuntimeMode};
 pub use secret::{SecretBytes, SecretString};
+pub use session_import::credential_plan::{
+    CredentialAction, CredentialCandidate, CredentialConfidence, CredentialIdentity,
+    CredentialKind, CredentialPlan, ExistingCredential, PlannedCredential,
+    credential_login_matches_account, merge_password, merge_ssh_key, password_has_secret,
+    plan_credentials, replace_password, replace_ssh_key, ssh_key_has_secret,
+};
+pub use session_import::dedupe::{
+    CatalogFingerprint, DuplicateCandidate, DuplicateCluster, DuplicateConfidence, ImportAction,
+    ImportCatalog, ImportPlan, PlannedEntry, SessionIdentity, identity_of, merge_connection,
+    plan_import, replace_connection,
+};
 pub use session_import::{
     PreparedSessionConnection, PreparedSessionImport, SessionImportError, WindtermAccountAction,
     WindtermAccountDecision, WindtermAccountPreview, WindtermImportOutcome, WindtermImportReport,

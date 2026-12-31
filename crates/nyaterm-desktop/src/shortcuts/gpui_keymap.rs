@@ -1,15 +1,16 @@
 use super::actions::{
-    CloseTab, CopySelectedConnections, DownloadFiles, DuplicateSession,
-    DuplicateSessionWithCommand, LockScreen, ManageSyncGroups, MultiplexSsh,
-    MultiplexSshWithCommand, NewLocalTerminal, NewSession, NextTab, NextTerminalGroup, OpenChat,
-    OpenLayoutMenu, OpenNewSessionMenu, OpenSettings, PreviousTab, PreviousTerminalGroup,
-    QuickSwitch, RenameFile, ResetZoom, SetCompactLayout, SetStandardLayout, ShowAllCommands,
-    ShowCommandSuggestions, SwitchToTab, TemporarySshLink, TerminalClear, TerminalClearAll,
-    TerminalCommandNext, TerminalCommandPrevious, TerminalCommandSelect, TerminalCopy,
-    TerminalCopyOrInterrupt, TerminalFind, TerminalLocalMode, TerminalPaste, TerminalPasteSelected,
-    TerminalSelectAll, ToggleLeftSidebar, ToggleNativeFullscreen, TogglePaneFocus,
-    ToggleRdpFullscreen, ToggleRecording, ToggleRightSidebar, ToggleWorkspaceFocus, UploadFile,
-    ZoomIn, ZoomOut,
+    BrowserFillCredentials, CloseTab, CopySelectedConnections, DownloadFiles, DuplicateSession,
+    DuplicateSessionWithCommand, FocusTerminalCommandNotes, LockScreen, ManageSyncGroups,
+    MultiplexSsh, MultiplexSshWithCommand, NewLocalTerminal, NewSession, NextTab,
+    NextTerminalGroup, OpenAssets, OpenChat, OpenLayoutMenu, OpenMonitoring, OpenNewSessionMenu,
+    OpenSettings, PreviousTab, PreviousTerminalGroup, QuickSwitch, RenameFile, ResetZoom,
+    SetCompactLayout, SetStandardLayout, ShowAllCommands, ShowCommandSuggestions, SwitchToTab,
+    TemporarySshLink, TerminalClear, TerminalClearAll, TerminalCommandNext,
+    TerminalCommandPrevious, TerminalCommandSelect, TerminalCopy, TerminalCopyOrInterrupt,
+    TerminalFind, TerminalLocalMode, TerminalPaste, TerminalPasteSelected, TerminalSelectAll,
+    ToggleLeftSidebar, ToggleNativeFullscreen, TogglePaneFocus, ToggleRdpFullscreen,
+    ToggleRecording, ToggleRightSidebar, ToggleTerminalCommandNotesPanel, ToggleWorkspaceFocus,
+    UploadFile, ZoomIn, ZoomOut,
 };
 use super::binding::ShortcutChord;
 use super::browser_accelerators::BrowserBindings;
@@ -185,6 +186,8 @@ fn binding_for_action(
         ShortcutId::TerminalCommandPrevious => binding!(TerminalCommandPrevious),
         ShortcutId::TerminalCommandNext => binding!(TerminalCommandNext),
         ShortcutId::TerminalCommandSelect => binding!(TerminalCommandSelect),
+        ShortcutId::FocusTerminalCommandNotes => binding!(FocusTerminalCommandNotes),
+        ShortcutId::ToggleTerminalCommandNotesPanel => binding!(ToggleTerminalCommandNotesPanel),
         ShortcutId::TerminalSelectAll => binding!(TerminalSelectAll),
         ShortcutId::TerminalLocalMode => binding!(TerminalLocalMode),
         ShortcutId::ManageSyncGroups => binding!(ManageSyncGroups),
@@ -217,6 +220,8 @@ fn binding_for_action(
         ShortcutId::ZoomIn => binding!(ZoomIn),
         ShortcutId::ZoomOut => binding!(ZoomOut),
         ShortcutId::ResetZoom => binding!(ResetZoom),
+        ShortcutId::OpenAssets => binding!(OpenAssets),
+        ShortcutId::OpenMonitoring => binding!(OpenMonitoring),
         ShortcutId::OpenSettings => binding!(OpenSettings),
         ShortcutId::OpenChat => binding!(OpenChat),
         ShortcutId::ShowAllCommands => binding!(ShowAllCommands),
@@ -225,5 +230,6 @@ fn binding_for_action(
         ShortcutId::DownloadFiles => binding!(DownloadFiles),
         ShortcutId::CopySelectedConnections => binding!(CopySelectedConnections),
         ShortcutId::LockScreen => binding!(LockScreen),
+        ShortcutId::BrowserFillCredentials => binding!(BrowserFillCredentials),
     }
 }

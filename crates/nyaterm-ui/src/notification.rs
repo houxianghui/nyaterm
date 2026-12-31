@@ -168,7 +168,7 @@ mod tests {
     fn operation_action_button_invokes_once_and_dismisses(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         cx.update(|cx| cx.set_reduce_motion(true));
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|window, cx| {
             crate::nya_root(cx.new(|_| NotificationHost), window, cx)
         });
         let invoked = Rc::new(Cell::new(0));
@@ -190,8 +190,7 @@ mod tests {
             .debug_bounds("nya-notification-action")
             .expect("the notification action button must render");
         cx.simulate_click(action.center(), Modifiers::default());
-        cx.background_executor
-            .advance_clock(std::time::Duration::from_millis(250));
+        cx.advance_clock(std::time::Duration::from_millis(250));
         draw(cx);
 
         assert_eq!(invoked.get(), 1);
@@ -235,7 +234,7 @@ mod tests {
         assert_eq!(action.label.as_ref(), "Retry");
 
         let mut cx = TestAppContext::single();
-        let window = cx.add_empty_window();
+        let mut window = cx.add_empty_window();
         window.update(|window, cx| {
             (action.on_click)(&ClickEvent::default(), window, cx);
         });

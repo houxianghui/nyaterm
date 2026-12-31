@@ -1,9 +1,9 @@
 use gpui::{
     Context, FontWeight, IntoElement, MouseButton, SharedString, div, prelude::*, px, rgb, svg,
 };
+use nyaterm_i18n::t;
 use nyaterm_ui::tab_close::NyaTabCloseButton;
 use nyaterm_ui::{NyaContextMenu, NyaMenuItem, NyaTooltip};
-use rust_i18n::t;
 
 use crate::features::NyaTermApp;
 use crate::features::shell::session_tabs::SessionStripTabId;
@@ -61,6 +61,11 @@ impl NyaTermApp {
         } else {
             title.clone()
         };
+        let is_drag_source = self.session.tab_drag_source_is(&key);
+        let motion = self
+            .shell
+            .tab_strip_motion(self.shell.terminal_group_for_tab(&key));
+        let has_local_preview = motion.borrow().preview(&key).is_some();
         let tab = div()
             .id(SharedString::from("settings-tab"))
             .debug_selector(|| "settings-tab".into())
@@ -81,6 +86,9 @@ impl NyaTermApp {
             .relative()
             .bg(tab_bg)
             .cursor_default()
+            .when(is_drag_source, |this| {
+                this.opacity(if has_local_preview { 0. } else { 0.55 })
+            })
             .tooltip(move |window, cx| NyaTooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |app, _, _, cx| app.activate_workspace_tab(&click_key, cx)))
             .on_mouse_down(
@@ -91,10 +99,17 @@ impl NyaTermApp {
                 }),
             )
             .on_drag(payload, move |payload, position, window, cx| {
+                let width = motion
+                    .borrow()
+                    .width(&payload.tab_id.layout_key())
+                    .unwrap_or(118.);
+                window.defer(cx, |window, cx| {
+                    cx.set_active_drag_cursor_style(gpui::CursorStyle::ClosedHand, window);
+                });
                 let _ = drag_app.update(cx, |app, cx| {
                     app.begin_session_tab_drag(payload, position, window, cx)
                 });
-                cx.new(|_| SessionTabDragPreview::new(payload.clone(), position))
+                cx.new(|_| SessionTabDragPreview::new(payload.clone(), position).with_width(width))
             })
             .on_drop(
                 cx.listener(move |app, payload: &WorkspaceTabDragPayload, _, cx| {
