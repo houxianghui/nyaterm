@@ -265,14 +265,6 @@ impl NyaTermApp {
         self.defer_ai_panel_snapshot_flush(cx);
     }
 
-    pub(in crate::features) fn toggle_run_center(&mut self, cx: &mut Context<Self>) {
-        if self.ai.run_center.open {
-            self.close_run_center(cx);
-        } else {
-            self.open_run_center(cx);
-        }
-    }
-
     pub(in crate::features) fn close_run_center(&mut self, cx: &mut Context<Self>) {
         self.ai.run_center.open = false;
         self.ai.run_center.clear_detail();

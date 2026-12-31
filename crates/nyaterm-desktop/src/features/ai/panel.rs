@@ -1816,15 +1816,24 @@ impl AiPanel {
                                 div()
                                     .id(SharedString::from("ai-history-toggle-runs"))
                                     .debug_selector(|| "ai-history-toggle-runs".to_string())
-                                    .h(px(22.))
+                                    .h(px(24.))
                                     .px_2()
                                     .rounded(radius_sm())
                                     .flex()
                                     .items_center()
+                                    .gap_1()
                                     .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.link))
                                     .cursor_pointer()
-                                    .child("Runs")
+                                    .hover(move |this| this.bg(rgb(palette.surface_elevated)))
+                                    .child(
+                                        svg()
+                                            .size(px(13.))
+                                            .flex_none()
+                                            .path("icons/ai/runs.svg")
+                                            .text_color(rgb(palette.link)),
+                                    )
+                                    .child(t!("ai.runCenter"))
                                     .on_click(cx.listener(|panel, _, _, cx| {
                                         panel.with_app(cx, |app, cx| app.open_run_center(cx));
                                     })),
